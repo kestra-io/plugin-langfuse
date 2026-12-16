@@ -1,7 +1,7 @@
-group: io.kestra.plugin.templates
-name: "template"
-title: "Template"
-description: "Plugin template for Kestra"
+group: io.kestra.plugin.langfuse
+name: "langfuse"
+title: "Langfuse"
+description: "Langfuse plugin for Kestra"
 body: ""
 videos: []
 createdBy: "Kestra Core Team"
