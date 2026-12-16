@@ -53,9 +53,11 @@ import java.util.concurrent.atomic.AtomicReference;
         of the root observation; they carry no cost, use `traces.Get` for the full trace. \
         The watermark (timestamp of the newest delivered trace and the ids delivered at that timestamp) is stored in the \
         namespace KV store, per flow and trigger, so a trace is never delivered twice. \
-        Each poll reads root observations in a bounded window and at most `maxObservations`; when that cap is hit the poll retries on a shorter window, so no trace is skipped. \
-        The first poll starts at `fromTimestamp` when set, otherwise at the start of the polling interval before now. \
-        Traces ingested late with a timestamp older than the watermark are not delivered. \
+        Each poll reads root observations that started between the watermark and `settleDelay` before now, at most `maxObservations`; \
+        when that cap is hit the poll retries on a shorter window, and the watermark then moves to the end of that window instead of the newest delivered trace. \
+        Langfuse only shows a trace once its root span ended, so traces arrive up to `settleDelay` late, and a trace running longer than \
+        `settleDelay` can still be missed once a later-starting trace was delivered. Traces ingested late with a timestamp older than the watermark are not delivered. \
+        The first poll starts at `fromTimestamp` when set, otherwise one polling interval before the end of its window. \
         If the KV write fails after an execution is emitted, the next poll may emit one duplicate."""
 )
 @Plugin(
@@ -129,6 +131,18 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     private Property<@Min(1) @Max(10000) Integer> maxResults = Property.ofValue(1000);
 
     @Schema(
+        title = "Settle delay",
+        description = """
+            Langfuse only shows a trace once its root span has ended, so a trace that is still running is invisible to a poll. \
+            Each poll only reads traces that started at least this long ago, which gives running traces time to end. \
+            New traces are delivered up to this long late, and a trace that runs longer than this can still be missed once a \
+            later-starting trace was delivered. Use `PT0S` to read up to now. Defaults to `PT5M`."""
+    )
+    @Builder.Default
+    @PluginProperty(group = "processing")
+    private Property<Duration> settleDelay = Property.ofValue(Duration.ofMinutes(5));
+
+    @Schema(
         title = "Maximum number of observations per poll",
         description = """
             Safety cap on the root observations read per poll, from 1 to 100000. When it is reached, a warning is logged and the \
@@ -148,24 +162,28 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         }
         var rMaxResults = runContext.render(maxResults).as(Integer.class).orElse(1000);
         var rMaxObservations = runContext.render(maxObservations).as(Integer.class).orElse(10000);
+        var rSettleDelay = runContext.render(settleDelay).as(Duration.class).orElse(Duration.ofMinutes(5));
+        if (rSettleDelay.isNegative()) {
+            throw new IllegalArgumentException("settleDelay must not be negative, got " + rSettleDelay + ".");
+        }
 
         var key = stateKey("traces", context.getFlowId());
         var watermark = readState(runContext, context.getNamespace(), key).map(this::parseWatermark).orElse(null);
+        // Langfuse compares start times in milliseconds: keep every bound on a millisecond so a trace at the bound is never lost between two windows.
+        var settledNow = Instant.now().minus(rSettleDelay).truncatedTo(ChronoUnit.MILLIS);
         var from = watermark != null
             ? watermark.getTimestamp()
-            : runContext.render(fromTimestamp).as(Instant.class).orElseGet(() -> Instant.now().minus(interval).truncatedTo(ChronoUnit.MILLIS));
+            : runContext.render(fromTimestamp).as(Instant.class).orElseGet(() -> settledNow.minus(interval).truncatedTo(ChronoUnit.MILLIS));
+        if (!from.isBefore(settledNow)) {
+            return Optional.empty();
+        }
 
         var query = new LinkedHashMap<>(TraceAggregator.filters(runContext, name, userId, sessionId, tags));
         query.put("fromStartTime", from.toString());
         query.put("isRootObservation", true);
         query.put("fields", "core,basic,metrics,trace_context");
 
-        // Langfuse compares start times in milliseconds: keep every bound on a millisecond so a trace at the bound is never lost between two windows.
-        var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-        if (!from.isBefore(now)) {
-            return Optional.empty();
-        }
-        var windowEnd = now;
+        var windowEnd = settledNow;
         var windowCut = false;
 
         var newest = new AtomicReference<>(from);

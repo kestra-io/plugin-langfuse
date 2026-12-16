@@ -14,6 +14,7 @@ import io.kestra.plugin.langfuse.TriggerTestContexts;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -212,5 +213,66 @@ class TriggerTest {
 
         var result = trigger.evaluate(ctx.getKey(), ctx.getValue());
         assertThat(result.isPresent(), is(true));
+    }
+
+    private Trigger.TriggerBuilder<?, ?> plainTrigger(WireMockRuntimeInfo wm) {
+        return Trigger.builder()
+            .id(IdUtils.create())
+            .type(Trigger.class.getName())
+            .host(Property.ofValue(wm.getHttpBaseUrl()))
+            .publicKey(Property.ofValue("pk"))
+            .secretKey(Property.ofValue("sk"));
+    }
+
+    private static Instant windowParameter(String name) {
+        return Instant.parse(findAll(getRequestedFor(urlPathEqualTo(PATH))).getLast().queryParameter(name).firstValue());
+    }
+
+    @Test
+    void traceRunningAtAPollIsDeliveredLaterAndNewerTracesAreNotReadYet(WireMockRuntimeInfo wm) throws Exception {
+        var running = trace("running", Instant.now().minusSeconds(8 * 60).toString());
+        // poll 1: "running" has not ended so Langfuse does not show it yet
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("settle").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page())).willSetStateTo("ended"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("settle").whenScenarioStateIs("ended")
+            .willReturn(okJson(page(running))));
+
+        var trigger = plainTrigger(wm).fromTimestamp(Property.ofValue(Instant.now().minusSeconds(3600))).build();
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+        var newerTraceStart = Instant.now().minusSeconds(2 * 60);
+        assertThat("a trace newer than settleDelay is not read yet", windowParameter("toStartTime").isBefore(newerTraceStart.minusSeconds(120)), is(true));
+
+        var second = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat("the trace delivered once it ended, it was not skipped by the watermark", second.isPresent(), is(true));
+        assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
+    }
+
+    @Test
+    void settleDelayZeroReadsUpToNow(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page())));
+
+        var trigger = plainTrigger(wm).settleDelay(Property.ofValue(Duration.ZERO)).fromTimestamp(Property.ofValue(Instant.now().minusSeconds(3600))).build();
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        assertThat(Duration.between(windowParameter("toStartTime"), Instant.now()).abs().compareTo(Duration.ofSeconds(10)) < 0, is(true));
+    }
+
+    @Test
+    void firstPollWindowIsNeverInvertedWhenSettleDelayExceedsTheInterval(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page())));
+
+        var trigger = plainTrigger(wm).settleDelay(Property.ofValue(Duration.ofMinutes(30))).interval(Duration.ofMinutes(1)).build();
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        var from = windowParameter("fromStartTime");
+        var to = windowParameter("toStartTime");
+        assertThat(Duration.between(from, to), is(Duration.ofMinutes(1)));
+        assertThat(Duration.between(to, Instant.now()).toMinutes() >= 29, is(true));
     }
 }

@@ -69,12 +69,14 @@ Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fet
   The first poll only records the version. Outputs `name`, `label`, `version`, `previousVersion`.
 - `traces.Trigger` - detects new traces through the root observation of each trace and fires one execution per poll
   with every trace not delivered yet, oldest first. Rows carry the root observation fields only (no cost): use
-  `traces.Get` for the full trace. The first poll starts at `fromTimestamp`, or one `interval` before now. Each poll
+  `traces.Get` for the full trace. Langfuse only shows a trace once its root span has ended, so each poll only reads
+  traces that started at least `settleDelay` ago (default `PT5M`, `PT0S` reads up to now): new traces arrive up to
+  `settleDelay` late, and a trace running longer than `settleDelay` can still be missed once a later-starting trace
+  was delivered. The first poll starts at `fromTimestamp`, or one `interval` before the end of its window. Each poll
   reads at most `maxObservations` root observations (default `10000`); when the cap is hit it logs a warning and
-  retries on a shorter time window, and fails if even a one second window exceeds the cap. Outputs `size` plus
-  `rows` or `uri`.
+  retries on a shorter time window, and fails if even a one second window exceeds the cap. After such a cut window the
+  watermark is the end of that window, not the start of the newest delivered trace. Outputs `size` plus `rows` or `uri`.
 
 Both triggers poll every `PT1M` by default and keep their state in the namespace KV store, per flow and trigger id.
-If the KV write fails after an execution is emitted, the next poll can emit one duplicate. A trace appears
-only once its root span has ended, so one that started before the newest delivered trace and ends after it is not
-delivered; the same goes for traces ingested late with an older timestamp.
+If the KV write fails after an execution is emitted, the next poll can emit one duplicate. Traces ingested
+late with a start time older than the watermark are not delivered.
