@@ -21,6 +21,10 @@ public class FetchOutput implements Output {
     @Schema(title = "First fetched row", description = "Populated only when `fetchType` is `FETCH_ONE`.")
     private final Map<String, Object> row;
 
-    @Schema(title = "Stored rows URI", description = "Internal storage URI of an Ion file with one row per record. Populated only when `fetchType` is `STORE`.")
+    @Schema(
+        title = "Stored rows URI",
+        description = """
+            Internal storage URI of an Ion file with one row per record. Populated only when `fetchType` is `STORE`."""
+    )
     private final URI uri;
 }

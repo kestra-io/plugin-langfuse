@@ -3,7 +3,6 @@ package io.kestra.plugin.langfuse.traces;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
-
 import io.kestra.plugin.langfuse.LangfuseClient;
 
 import java.time.Instant;

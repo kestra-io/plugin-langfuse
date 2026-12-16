@@ -31,7 +31,11 @@ public class PromptOutput implements Output {
     @Schema(title = "Prompt type", description = "`text` or `chat`.")
     private final String type;
 
-    @Schema(title = "Prompt content", description = "A string for a `text` prompt, or a list of messages (`role`, `content`) for a `chat` prompt.")
+    @Schema(
+        title = "Prompt content",
+        description = """
+            A string for a `text` prompt, or a list of messages (`role`, `content`) for a `chat` prompt."""
+    )
     private final Object prompt;
 
     @Schema(title = "Prompt config", description = "Arbitrary JSON config stored with the prompt, such as model parameters.")

@@ -72,7 +72,11 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
     @PluginProperty(group = "main")
     private Property<String> traceId;
 
-    @Schema(title = "Include input and output", description = "Add the `input` and `output` of every observation to the output. This can make the output very large for long traces. Defaults to `false`.")
+    @Schema(
+        title = "Include input and output",
+        description = """
+            Add the `input` and `output` of every observation to the output. This can make the output very large for long traces. Defaults to `false`."""
+    )
     @Builder.Default
     @PluginProperty(group = "advanced")
     private Property<Boolean> includeInputOutput = Property.ofValue(false);
@@ -111,7 +115,8 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
     public static class Output implements io.kestra.core.models.tasks.Output {
         @Schema(
             title = "Trace",
-            description = "The trace rebuilt from its observations, with `observations` holding the raw observation objects."
+            description = """
+                The trace rebuilt from its observations, with `observations` holding the raw observation objects."""
         )
         private final Map<String, Object> trace;
     }

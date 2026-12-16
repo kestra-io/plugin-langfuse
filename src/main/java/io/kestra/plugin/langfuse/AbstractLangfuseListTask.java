@@ -52,7 +52,11 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
     @PluginProperty(group = "processing")
     protected Property<@Min(1) @Max(100) Integer> pageSize = Property.ofValue(50);
 
-    @Schema(title = "From timestamp", description = "Only return rows created at or after this ISO-8601 instant, for example `2025-01-01T00:00:00Z`.")
+    @Schema(
+        title = "From timestamp",
+        description = """
+            Only return rows created at or after this ISO-8601 instant, for example `2025-01-01T00:00:00Z`."""
+    )
     @PluginProperty(group = "processing")
     protected Property<Instant> fromTimestamp;
 

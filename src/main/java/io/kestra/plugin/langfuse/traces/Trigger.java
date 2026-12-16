@@ -31,6 +31,7 @@ import lombok.experimental.SuperBuilder;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -101,13 +102,18 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     @PluginProperty(group = "processing")
     private Property<List<String>> tags;
 
-    @Schema(title = "Initial from timestamp", description = "ISO-8601 instant the first poll starts from. Ignored once a watermark exists. Defaults to now minus the polling interval.")
+    @Schema(
+        title = "Initial from timestamp",
+        description = """
+            ISO-8601 instant the first poll starts from. Ignored once a watermark exists. Defaults to now minus the polling interval."""
+    )
     @PluginProperty(group = "advanced")
     private Property<Instant> fromTimestamp;
 
     @Schema(
         title = "Fetch type",
-        description = "`FETCH` puts the new traces in the trigger output, `STORE` writes them to an Ion file in internal storage. `FETCH_ONE` and `NONE` are rejected because they would drop traces the watermark has already passed. Defaults to `FETCH`."
+        description = """
+            `FETCH` puts the new traces in the trigger output, `STORE` writes them to an Ion file in internal storage. `FETCH_ONE` and `NONE` are rejected because they would drop traces the watermark has already passed. Defaults to `FETCH`."""
     )
     @Builder.Default
     @PluginProperty(group = "execution")
@@ -143,22 +149,30 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         var watermark = readState(runContext, context.getNamespace(), key).map(this::parseWatermark).orElse(null);
         var from = watermark != null
             ? watermark.getTimestamp()
-            : runContext.render(fromTimestamp).as(Instant.class).orElseGet(() -> Instant.now().minus(interval));
+            : runContext.render(fromTimestamp).as(Instant.class).orElseGet(() -> Instant.now().minus(interval).truncatedTo(ChronoUnit.MILLIS));
 
         var query = new LinkedHashMap<>(TraceAggregator.filters(runContext, name, userId, sessionId, tags));
         query.put("fromStartTime", from.toString());
         query.put("isRootObservation", true);
         query.put("fields", "core,basic,metrics,trace_context");
 
-        var windowEnd = Instant.now();
-        if (!from.isBefore(windowEnd)) {
+        // Langfuse compares start times in milliseconds: keep every bound on a millisecond so a trace at the bound is never lost between two windows.
+        var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        if (!from.isBefore(now)) {
             return Optional.empty();
         }
+        var windowEnd = now;
+        if (watermark != null && watermark.getWindowMillis() != null) {
+            var grown = from.plus(Duration.ofMillis(watermark.getWindowMillis()).multipliedBy(2));
+            if (grown.isBefore(now)) {
+                windowEnd = grown;
+            }
+        }
+        var windowCut = windowEnd.isBefore(now);
 
         var newest = new AtomicReference<>(from);
         var newestIds = new HashSet<String>(watermark != null ? watermark.getBoundaryIds() : Set.of());
         var delivered = 0L;
-        var windowCut = false;
         var limitedByMaxResults = false;
         FetchOutput output;
 
@@ -176,7 +190,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
                     break;
                 }
                 // The cap cut the scan, so the view of the window is partial: retry on a half window rather than guess.
-                var halved = from.plus(Duration.between(from, windowEnd).dividedBy(2));
+                var halved = from.plus(Duration.between(from, windowEnd).dividedBy(2)).truncatedTo(ChronoUnit.MILLIS);
                 if (Duration.between(from, halved).compareTo(Duration.ofSeconds(1)) < 0) {
                     throw new IllegalStateException("More than " + rMaxObservations + " Langfuse root observations start within one second after " + from + ". Raise maxObservations.");
                 }
@@ -204,9 +218,10 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         }
 
         // A fully scanned shorter window with every trace delivered can move the watermark to its end: nothing earlier is left.
+        var windowMillis = windowCut ? Duration.between(from, windowEnd).toMillis() : null;
         var next = windowCut && !limitedByMaxResults
-            ? new Watermark(windowEnd, new HashSet<>())
-            : new Watermark(newest.get(), newestIds);
+            ? new Watermark(windowEnd, new HashSet<>(), windowMillis)
+            : new Watermark(newest.get(), newestIds, windowMillis);
         if (delivered == 0) {
             if (watermark == null || windowCut) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
@@ -244,5 +259,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     private static class Watermark {
         private Instant timestamp;
         private Set<String> boundaryIds;
+        /** Length of the last window that fitted under maxObservations, so the next poll does not start from a full window again. */
+        private Long windowMillis;
     }
 }

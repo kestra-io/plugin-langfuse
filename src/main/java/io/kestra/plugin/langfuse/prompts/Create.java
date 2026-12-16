@@ -87,7 +87,11 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<PromptO
         CHAT
     }
 
-    @Schema(title = "Prompt name", description = "Name of the prompt. Folder-style names such as `team/support-agent` are supported.")
+    @Schema(
+        title = "Prompt name",
+        description = """
+            Name of the prompt. Folder-style names such as `team/support-agent` are supported."""
+    )
     @NotNull
     @PluginProperty(group = "main")
     private Property<String> name;
@@ -97,15 +101,27 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<PromptO
     @PluginProperty(group = "main")
     private Property<PromptType> promptType = Property.ofValue(PromptType.TEXT);
 
-    @Schema(title = "Text", description = "Prompt content for a `TEXT` prompt. Use `{{variable}}` for Langfuse variables, escaped in Kestra as `{{ '{{variable}}' }}`.")
+    @Schema(
+        title = "Text",
+        description = """
+            Prompt content for a `TEXT` prompt. Use `{{variable}}` for Langfuse variables, escaped in Kestra as `{{ '{{variable}}' }}`."""
+    )
     @PluginProperty(group = "main")
     private Property<String> text;
 
-    @Schema(title = "Messages", description = "Messages of a `CHAT` prompt, each with a `role` and a `content`. A message without `type` is sent as a `chatmessage`.")
+    @Schema(
+        title = "Messages",
+        description = """
+            Messages of a `CHAT` prompt, each with a `role` and a `content`. A message without `type` is sent as a `chatmessage`."""
+    )
     @PluginProperty(group = "main")
     private Property<List<Map<String, Object>>> messages;
 
-    @Schema(title = "Labels", description = "Labels to attach to the new version, for example `production`. `latest` is managed by Langfuse and cannot be set.")
+    @Schema(
+        title = "Labels",
+        description = """
+            Labels to attach to the new version, for example `production`. `latest` is managed by Langfuse and cannot be set."""
+    )
     @PluginProperty(group = "processing")
     private Property<List<String>> labels;
 

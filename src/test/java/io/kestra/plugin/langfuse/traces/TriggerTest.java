@@ -15,9 +15,11 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.findAll;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.removeAllMappings;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
@@ -142,5 +144,66 @@ class TriggerTest {
             var e = assertThrows(IllegalArgumentException.class, () -> trigger.evaluate(ctx.getKey(), ctx.getValue()));
             assertThat(e.getMessage(), containsString("FETCH or STORE"));
         }
+    }
+
+    @Test
+    void traceAtTheCutWindowEndMillisecondIsDeliveredOnce(WireMockRuntimeInfo wm) throws Exception {
+        var t1 = trace("t1", "2025-01-01T10:00:00.000Z");
+        var t2 = trace("t2", "2025-01-01T10:00:01.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("edge").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(t1, t2, trace("t3", "2025-06-01T00:00:00.000Z")))).willSetStateTo("halved"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("edge").whenScenarioStateIs("halved")
+            .willReturn(okJson(page(t1, t2))));
+
+        var trigger = trigger(wm, FetchType.FETCH, 2);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        var first = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(first.get().getTrigger().getVariables().get("size"), is(2L));
+
+        var windowEnds = findAll(getRequestedFor(urlPathEqualTo(PATH))).stream()
+            .map(request -> request.queryParameter("toStartTime").firstValue())
+            .toList();
+        var cutWindowEnd = windowEnds.getLast();
+        assertThat("window bounds are whole milliseconds", cutWindowEnd.matches(".*T\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,3})?Z"), is(true));
+
+        // A trace starting exactly on the cut window end is excluded by that window (end is exclusive) and must come next.
+        removeAllMappings();
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page(trace("t4", cutWindowEnd)))));
+
+        var second = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(second.isPresent(), is(true));
+        assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
+
+        var third = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat("delivered once", third.isPresent(), is(false));
+    }
+
+    @Test
+    void nextPollStartsFromTheLastWindowThatFitted(WireMockRuntimeInfo wm) throws Exception {
+        var t1 = trace("t1", "2025-01-01T10:00:00.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(t1, trace("t2", "2025-01-01T10:00:01.000Z"), trace("t3", "2025-06-01T00:00:00.000Z")))).willSetStateTo("halved"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("halved")
+            .willReturn(okJson(page(t1, trace("t2", "2025-01-01T10:00:01.000Z"), trace("t3", "2025-06-01T00:00:00.000Z")))).willSetStateTo("fits"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("fits")
+            .willReturn(okJson(page(t1))).willSetStateTo("later"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("later")
+            .willReturn(okJson(page())));
+
+        var trigger = trigger(wm, FetchType.FETCH, 2);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+        var requestsAfterFirstPoll = findAll(getRequestedFor(urlPathEqualTo(PATH))).size();
+        var fittedEnd = Instant.parse(findAll(getRequestedFor(urlPathEqualTo(PATH))).getLast().queryParameter("toStartTime").firstValue());
+
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        var requests = findAll(getRequestedFor(urlPathEqualTo(PATH)));
+        assertThat("the second poll needs a single request", requests.size(), is(requestsAfterFirstPoll + 1));
+        var secondEnd = Instant.parse(requests.getLast().queryParameter("toStartTime").firstValue());
+        assertThat("the window grows gradually, it does not jump back to now", secondEnd.isBefore(Instant.now().minusSeconds(3600)), is(true));
+        assertThat(secondEnd.isAfter(fittedEnd), is(true));
     }
 }

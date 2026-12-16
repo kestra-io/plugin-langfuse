@@ -86,7 +86,8 @@ public class List extends AbstractLangfuseListTask {
 
     @Schema(
         title = "Maximum number of observations",
-        description = "Safety cap on the observations scanned to build the traces, from 1 to 100000. A warning is logged when it is reached. Defaults to `10000`."
+        description = """
+            Safety cap on the observations scanned to build the traces, from 1 to 100000. A warning is logged when it is reached. Defaults to `10000`."""
     )
     @Builder.Default
     @PluginProperty(group = "advanced")

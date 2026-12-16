@@ -53,7 +53,11 @@ import java.util.Map;
     }
 )
 public class UpdateLabels extends AbstractLangfuseTask implements RunnableTask<PromptOutput> {
-    @Schema(title = "Prompt name", description = "Name of the prompt. Folder-style names such as `team/support-agent` are supported.")
+    @Schema(
+        title = "Prompt name",
+        description = """
+            Name of the prompt. Folder-style names such as `team/support-agent` are supported."""
+    )
     @NotNull
     @PluginProperty(group = "main")
     private Property<String> name;

@@ -67,7 +67,11 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
     @PluginProperty(group = "main")
     private Property<String> traceId;
 
-    @Schema(title = "Observation id", description = "Optional id of an observation inside the trace. When set, the score targets that observation.")
+    @Schema(
+        title = "Observation id",
+        description = """
+            Optional id of an observation inside the trace. When set, the score targets that observation."""
+    )
     @PluginProperty(group = "main")
     private Property<String> observationId;
 
@@ -76,7 +80,11 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
     @PluginProperty(group = "main")
     private Property<String> name;
 
-    @Schema(title = "Value", description = "Score value, read according to `dataType`. For example `0.9`, `true` or `helpful`.")
+    @Schema(
+        title = "Value",
+        description = """
+            Score value, read according to `dataType`. For example `0.9`, `true` or `helpful`."""
+    )
     @NotNull
     @PluginProperty(group = "main")
     private Property<String> value;
@@ -88,7 +96,8 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
 
     @Schema(
         title = "Score id",
-        description = "Optional id for the score. Langfuse accepts scores asynchronously and does not return an id, so the task sends this one (a random UUID when empty) and outputs it. Reusing an id updates that score."
+        description = """
+            Optional id for the score. Langfuse accepts scores asynchronously and does not return an id, so the task sends this one (a random UUID when empty) and outputs it. Reusing an id updates that score."""
     )
     @PluginProperty(group = "advanced")
     private Property<String> scoreId;

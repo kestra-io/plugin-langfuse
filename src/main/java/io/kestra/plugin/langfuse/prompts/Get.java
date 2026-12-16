@@ -52,12 +52,20 @@ import lombok.experimental.SuperBuilder;
     }
 )
 public class Get extends AbstractLangfuseTask implements RunnableTask<PromptOutput> {
-    @Schema(title = "Prompt name", description = "Name of the prompt. Folder-style names such as `team/support-agent` are supported.")
+    @Schema(
+        title = "Prompt name",
+        description = """
+            Name of the prompt. Folder-style names such as `team/support-agent` are supported."""
+    )
     @NotNull
     @PluginProperty(group = "main")
     private Property<String> name;
 
-    @Schema(title = "Label", description = "Fetch the version carrying this label, for example `production` or `latest`. Cannot be combined with `promptVersion`.")
+    @Schema(
+        title = "Label",
+        description = """
+            Fetch the version carrying this label, for example `production` or `latest`. Cannot be combined with `promptVersion`."""
+    )
     @PluginProperty(group = "main")
     private Property<String> label;
 
