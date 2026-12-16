@@ -88,19 +88,35 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<FetchOutput> {
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
 
-    @Schema(title = "Name", description = "Only deliver traces with this name.")
+    @Schema(
+        title = "Name",
+        description = """
+            Only deliver traces with this name."""
+    )
     @PluginProperty(group = "processing")
     private Property<String> name;
 
-    @Schema(title = "User id", description = "Only deliver traces for this user id.")
+    @Schema(
+        title = "User id",
+        description = """
+            Only deliver traces for this user id."""
+    )
     @PluginProperty(group = "processing")
     private Property<String> userId;
 
-    @Schema(title = "Session id", description = "Only deliver traces for this session id.")
+    @Schema(
+        title = "Session id",
+        description = """
+            Only deliver traces for this session id."""
+    )
     @PluginProperty(group = "processing")
     private Property<String> sessionId;
 
-    @Schema(title = "Tags", description = "Only deliver traces carrying all of these tags.")
+    @Schema(
+        title = "Tags",
+        description = """
+            Only deliver traces carrying all of these tags."""
+    )
     @PluginProperty(group = "processing")
     private Property<List<String>> tags;
 
