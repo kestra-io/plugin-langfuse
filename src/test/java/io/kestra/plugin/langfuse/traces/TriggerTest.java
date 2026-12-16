@@ -5,6 +5,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.common.FetchType;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.plugin.langfuse.TriggerTestContexts;
@@ -22,7 +23,9 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @KestraTest
 @WireMockTest
@@ -33,7 +36,13 @@ class TriggerTest {
     private RunContextFactory runContextFactory;
 
     private Trigger trigger(WireMockRuntimeInfo wm) {
+        return trigger(wm, FetchType.FETCH, 10000);
+    }
+
+    private Trigger trigger(WireMockRuntimeInfo wm, FetchType fetchType, int maxObservations) {
         return Trigger.builder()
+            .fetchType(Property.ofValue(fetchType))
+            .maxObservations(Property.ofValue(maxObservations))
             .id(IdUtils.create())
             .type(Trigger.class.getName())
             .host(Property.ofValue(wm.getHttpBaseUrl()))
@@ -90,5 +99,48 @@ class TriggerTest {
         var ctx = TriggerTestContexts.of(runContextFactory, trigger);
 
         assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+    }
+
+    @Test
+    void capHitRetriesOnShorterWindowAndAdvancesWatermark(WireMockRuntimeInfo wm) throws Exception {
+        var t1 = trace("t1", "2025-01-01T10:00:00.000Z");
+        var t2 = trace("t2", "2025-01-01T10:00:01.000Z");
+        var t3 = trace("t3", Instant.now().minusSeconds(3600).toString());
+
+        // maxObservations is 2: the first view holds 3 observations, so it is incomplete and the window is halved
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("cap").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(t1, t2, t3))).willSetStateTo("halved"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("cap").whenScenarioStateIs("halved")
+            .willReturn(okJson(page(t1, t2))).willSetStateTo("next"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("cap").whenScenarioStateIs("next")
+            .willReturn(okJson(page(t3))).willSetStateTo("last"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("cap").whenScenarioStateIs("last")
+            .willReturn(okJson(page())));
+
+        var trigger = trigger(wm, FetchType.FETCH, 2);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        var first = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(first.isPresent(), is(true));
+        assertThat(first.get().getTrigger().getVariables().get("size"), is(2L));
+
+        var second = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat("the trace cut off by the window is delivered next, once", second.isPresent(), is(true));
+        assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
+
+        verify(3, getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("toStartTime", matching(".+")));
+        var third = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(third.isPresent(), is(false));
+    }
+
+    @Test
+    void rejectsFetchTypesThatLoseTraces(WireMockRuntimeInfo wm) {
+        for (var type : new FetchType[] {FetchType.FETCH_ONE, FetchType.NONE}) {
+            var trigger = trigger(wm, type, 1000);
+            var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+            var e = assertThrows(IllegalArgumentException.class, () -> trigger.evaluate(ctx.getKey(), ctx.getValue()));
+            assertThat(e.getMessage(), containsString("FETCH or STORE"));
+        }
     }
 }

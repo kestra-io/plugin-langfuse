@@ -29,6 +29,7 @@ import lombok.Setter;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -51,6 +52,7 @@ import java.util.concurrent.atomic.AtomicReference;
         of the root observation; they carry no cost, use `traces.Get` for the full trace. \
         The watermark (timestamp of the newest delivered trace and the ids delivered at that timestamp) is stored in the \
         namespace KV store, per flow and trigger, so a trace is never delivered twice. \
+        Each poll reads root observations in a bounded window and at most `maxObservations`; when that cap is hit the poll retries on a shorter window, so no trace is skipped. \
         The first poll starts at `fromTimestamp` when set, otherwise at the start of the polling interval before now. \
         Traces ingested late with a timestamp older than the watermark are not delivered. \
         If the KV write fails after an execution is emitted, the next poll may emit one duplicate."""
@@ -105,7 +107,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
 
     @Schema(
         title = "Fetch type",
-        description = "`FETCH` puts the new traces in the trigger output, `STORE` writes them to an Ion file in internal storage. Defaults to `FETCH`."
+        description = "`FETCH` puts the new traces in the trigger output, `STORE` writes them to an Ion file in internal storage. `FETCH_ONE` and `NONE` are rejected because they would drop traces the watermark has already passed. Defaults to `FETCH`."
     )
     @Builder.Default
     @PluginProperty(group = "execution")
@@ -116,12 +118,26 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     @PluginProperty(group = "processing")
     private Property<@Min(1) @Max(10000) Integer> maxResults = Property.ofValue(1000);
 
+    @Schema(
+        title = "Maximum number of observations per poll",
+        description = """
+            Safety cap on the root observations read per poll, from 1 to 100000. When it is reached, a warning is logged and the \
+            poll retries on a shorter time window, so no trace is skipped. Fails if even the shortest window exceeds the cap. Defaults to `10000`."""
+    )
+    @Builder.Default
+    @PluginProperty(group = "advanced")
+    private Property<@Min(1) @Max(100000) Integer> maxObservations = Property.ofValue(10000);
+
     @Override
     public Optional<Execution> evaluate(ConditionContext conditionContext, TriggerContext context) throws Exception {
         var runContext = conditionContext.getRunContext();
         var logger = runContext.logger();
         var rFetchType = runContext.render(fetchType).as(FetchType.class).orElse(FetchType.FETCH);
+        if (rFetchType != FetchType.FETCH && rFetchType != FetchType.STORE) {
+            throw new IllegalArgumentException("traces.Trigger supports fetchType FETCH or STORE, got " + rFetchType + ": other values would drop traces that the watermark has already passed.");
+        }
         var rMaxResults = runContext.render(maxResults).as(Integer.class).orElse(1000);
+        var rMaxObservations = runContext.render(maxObservations).as(Integer.class).orElse(10000);
 
         var key = stateKey("traces", context.getFlowId());
         var watermark = readState(runContext, context.getNamespace(), key).map(this::parseWatermark).orElse(null);
@@ -134,25 +150,48 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         query.put("isRootObservation", true);
         query.put("fields", "core,basic,metrics,trace_context");
 
+        var windowEnd = Instant.now();
+        if (!from.isBefore(windowEnd)) {
+            return Optional.empty();
+        }
+
         var newest = new AtomicReference<>(from);
         var newestIds = new HashSet<String>(watermark != null ? watermark.getBoundaryIds() : Set.of());
         var delivered = 0L;
+        var windowCut = false;
+        var limitedByMaxResults = false;
         FetchOutput output;
 
         try (var client = LangfuseClient.create(runContext, this); var collector = new FetchCollector(runContext, rFetchType)) {
-            var aggregator = new TraceAggregator();
-            client.walk("/v2/observations", query, 1000, Long.MAX_VALUE, "traces", observation -> {
-                aggregator.add(observation);
-                return true;
-            });
+            TraceAggregator aggregator;
+            while (true) {
+                query.put("toStartTime", windowEnd.toString());
+                aggregator = new TraceAggregator();
+                var scanned = aggregator;
+                var truncated = TraceAggregator.scan(client, query, 1000, rMaxObservations, "traces", observation -> {
+                    scanned.add(observation);
+                    return true;
+                });
+                if (!truncated) {
+                    break;
+                }
+                // The cap cut the scan, so the view of the window is partial: retry on a half window rather than guess.
+                var halved = from.plus(Duration.between(from, windowEnd).dividedBy(2));
+                if (Duration.between(from, halved).compareTo(Duration.ofSeconds(1)) < 0) {
+                    throw new IllegalStateException("More than " + rMaxObservations + " Langfuse root observations start within one second after " + from + ". Raise maxObservations.");
+                }
+                logger.warn("Reached maxObservations ({}) while polling traces up to {}: retrying on a shorter window ending at {}.", rMaxObservations, windowEnd, halved);
+                windowEnd = halved;
+                windowCut = true;
+            }
 
-            var pending = aggregator.traces().reversed().stream()
+            var eligible = aggregator.traces().reversed().stream()
                 .filter(trace -> trace.timestamp() != null)
                 .filter(trace -> !trace.timestamp().isBefore(from))
                 .filter(trace -> watermark == null || !trace.timestamp().equals(watermark.getTimestamp()) || !watermark.getBoundaryIds().contains(trace.id()))
-                .limit(rMaxResults)
                 .toList();
-            for (var trace : pending) {
+            limitedByMaxResults = eligible.size() > rMaxResults;
+            for (var trace : eligible.stream().limit(rMaxResults).toList()) {
                 if (trace.timestamp().isAfter(newest.get())) {
                     newest.set(trace.timestamp());
                     newestIds.clear();
@@ -164,9 +203,12 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
             output = collector.output();
         }
 
-        var next = new Watermark(newest.get(), newestIds);
+        // A fully scanned shorter window with every trace delivered can move the watermark to its end: nothing earlier is left.
+        var next = windowCut && !limitedByMaxResults
+            ? new Watermark(windowEnd, new HashSet<>())
+            : new Watermark(newest.get(), newestIds);
         if (delivered == 0) {
-            if (watermark == null) {
+            if (watermark == null || windowCut) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
             }
             return Optional.empty();

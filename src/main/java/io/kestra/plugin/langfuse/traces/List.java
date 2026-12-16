@@ -8,6 +8,7 @@ import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.langfuse.AbstractLangfuseListTask;
 import io.kestra.plugin.langfuse.LangfuseClient;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -85,11 +86,11 @@ public class List extends AbstractLangfuseListTask {
 
     @Schema(
         title = "Maximum number of observations",
-        description = "Safety cap on the observations scanned to build the traces. Defaults to `10000`."
+        description = "Safety cap on the observations scanned to build the traces, from 1 to 100000. A warning is logged when it is reached. Defaults to `10000`."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
-    private Property<@Min(1) Integer> maxObservations = Property.ofValue(10000);
+    private Property<@Min(1) @Max(100000) Integer> maxObservations = Property.ofValue(10000);
 
     @Override
     protected String resource() {
@@ -115,13 +116,16 @@ public class List extends AbstractLangfuseListTask {
     protected void read(LangfuseClient client, Map<String, Object> query, int pageSize, int maxResults, Consumer<Map<String, Object>> sink, RunContext runContext) throws Exception {
         var rMaxObservations = runContext.render(maxObservations).as(Integer.class).orElse(10000);
         var aggregator = new TraceAggregator();
-        client.walk("/v2/observations", query, Math.min(runContext.render(this.pageSize).as(Integer.class).orElse(50), rMaxObservations), rMaxObservations, "traces", observation -> {
+        var truncated = TraceAggregator.scan(client, query, Math.min(runContext.render(this.pageSize).as(Integer.class).orElse(50), rMaxObservations), rMaxObservations, "traces", observation -> {
             if (aggregator.size() >= maxResults && !aggregator.contains(observation)) {
                 return false;
             }
             aggregator.add(observation);
             return true;
         });
+        if (truncated) {
+            runContext.logger().warn("Stopped after {} observations (maxObservations): totals of the traces at the boundary may be incomplete.", rMaxObservations);
+        }
         aggregator.traces().stream().limit(maxResults).forEach(trace -> sink.accept(trace.data()));
     }
 }

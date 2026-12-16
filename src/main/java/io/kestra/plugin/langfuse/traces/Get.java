@@ -33,7 +33,9 @@ import java.util.Map;
         Fetches one trace by id. Langfuse Cloud removed its trace endpoint, so the trace is rebuilt from its observations \
         (`/v2/observations`): the `trace` output has `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment`, \
         `latency` (seconds), `totalCost` (sum over observations), `observationCount` and the `observations` list. \
-        Scores are not included, use `scores.List` with `traceId`."""
+        Scores are not included, use `scores.List` with `traceId`. \
+        At most 10000 observations are read; a warning is logged and the totals are partial when the trace has more. \
+        The observations are part of the task output, so a large trace can make it big, especially with `includeInputOutput`."""
 )
 @Plugin(
     examples = {
@@ -70,7 +72,7 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
     @PluginProperty(group = "main")
     private Property<String> traceId;
 
-    @Schema(title = "Include input and output", description = "Add the `input` and `output` of every observation. Can be large. Defaults to `false`.")
+    @Schema(title = "Include input and output", description = "Add the `input` and `output` of every observation to the output. This can make the output very large for long traces. Defaults to `false`.")
     @Builder.Default
     @PluginProperty(group = "advanced")
     private Property<Boolean> includeInputOutput = Property.ofValue(false);
@@ -87,11 +89,14 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
         try (var client = LangfuseClient.create(runContext, this)) {
             var aggregator = new TraceAggregator();
             var observations = new ArrayList<Map<String, Object>>();
-            client.walk("/v2/observations", query, 1000, MAX_OBSERVATIONS, "trace '" + rTraceId + "'", observation -> {
+            var truncated = TraceAggregator.scan(client, query, 1000, MAX_OBSERVATIONS, "trace '" + rTraceId + "'", observation -> {
                 aggregator.add(observation);
                 observations.add(observation);
                 return true;
             });
+            if (truncated) {
+                runContext.logger().warn("Trace '{}' has more than {} observations: only the first {} are returned and the totals are partial.", rTraceId, MAX_OBSERVATIONS, MAX_OBSERVATIONS);
+            }
             if (observations.isEmpty()) {
                 throw new LangfuseApiException("Langfuse could not find trace '" + rTraceId + "': it has no observations. Check the trace id, that the keys belong to the right project, and that the trace was ingested.", 404);
             }

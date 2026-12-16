@@ -38,11 +38,11 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
 
     @Schema(
         title = "Maximum number of results",
-        description = "Stops once this many rows have been read. Defaults to `1000`."
+        description = "Stops once this many rows have been read, from 1 to 10000. Defaults to `1000`."
     )
     @Builder.Default
     @PluginProperty(group = "processing")
-    protected Property<@Min(1) Integer> maxResults = Property.ofValue(1000);
+    protected Property<@Min(1) @Max(10000) Integer> maxResults = Property.ofValue(1000);
 
     @Schema(
         title = "Page size",

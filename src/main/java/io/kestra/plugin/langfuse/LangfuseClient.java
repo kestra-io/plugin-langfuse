@@ -22,27 +22,29 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
-/**
- * Thin wrapper over Kestra's HTTP client for the Langfuse public API. The official SDK is not used:
- * it has no trace list/get nor v2 scores list endpoints and bypasses Kestra's HTTP client.
- * One instance is scoped to a single task run or trigger poll.
- */
+/** One instance per task run or trigger poll. */
 public final class LangfuseClient implements Closeable {
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
     private static final String API_SUFFIX = "/api/public";
-    private static final int ERROR_BODY_MAX_LENGTH = 500;
+    private static final int ERROR_MESSAGE_MAX_LENGTH = 200;
+    private static final Pattern CREDENTIAL_PATTERN = Pattern.compile("(?i)((sk|pk)-lf-[A-Za-z0-9-]+|(basic|bearer)\\s+[A-Za-z0-9+/=._-]+)");
 
     private final RunContext runContext;
     private final HttpClient httpClient;
     private final String apiUrl;
     private final String authorization;
     private final String host;
+    private final String publicKey;
+    private final String secretKey;
 
     private LangfuseClient(RunContext runContext, HttpClient httpClient, String host, String publicKey, String secretKey) {
         this.runContext = runContext;
         this.httpClient = httpClient;
         this.host = host;
+        this.publicKey = publicKey;
+        this.secretKey = secretKey;
         this.apiUrl = host + API_SUFFIX;
         this.authorization = "Basic " + Base64.getEncoder().encodeToString((publicKey + ":" + secretKey).getBytes(StandardCharsets.UTF_8));
     }
@@ -99,7 +101,7 @@ public final class LangfuseClient implements Closeable {
      * Returns the number of items seen.
      */
     public long walk(String path, Map<String, Object> query, int pageSize, long maxResults, String resource, Predicate<Map<String, Object>> consumer) {
-        long seen = 0;
+        var seen = 0L;
         String cursor = null;
         while (seen < maxResults) {
             var params = new LinkedHashMap<>(query);
@@ -172,6 +174,7 @@ public final class LangfuseClient implements Closeable {
         return new LangfuseApiException(message, status);
     }
 
+    /** Keeps only the Langfuse `message`, truncated and stripped of anything that looks like a credential. */
     private String errorBody(HttpClientResponseException e) {
         var body = e.getResponse().getBody();
         var text = switch (body) {
@@ -179,7 +182,20 @@ public final class LangfuseClient implements Closeable {
             case byte[] bytes -> new String(bytes, StandardCharsets.UTF_8);
             default -> String.valueOf(body);
         };
-        return text.length() > ERROR_BODY_MAX_LENGTH ? text.substring(0, ERROR_BODY_MAX_LENGTH) + "..." : text;
+        String message;
+        try {
+            var json = MAPPER.readTree(text);
+            message = json.path("message").asText(json.path("error").asText(""));
+        } catch (Exception ignored) {
+            return "";
+        }
+        message = CREDENTIAL_PATTERN.matcher(message).replaceAll("[redacted]");
+        for (var secret : new String[] {publicKey, secretKey}) {
+            if (secret != null && !secret.isBlank()) {
+                message = message.replace(secret, "[redacted]");
+            }
+        }
+        return message.length() > ERROR_MESSAGE_MAX_LENGTH ? message.substring(0, ERROR_MESSAGE_MAX_LENGTH) + "..." : message;
     }
 
     private URI buildUri(String path, Map<String, Object> query) {

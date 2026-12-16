@@ -4,6 +4,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.validations.ModelValidator;
 import io.kestra.core.models.tasks.common.FetchType;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.plugin.langfuse.LangfuseApiException;
@@ -38,6 +39,9 @@ class ListTest {
 
     @Inject
     private RunContextFactory runContextFactory;
+
+    @Inject
+    private ModelValidator modelValidator;
 
     private List.ListBuilder<?, ?> task(WireMockRuntimeInfo wm) {
         return List.builder()
@@ -159,5 +163,34 @@ class ListTest {
 
         var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
         assertThat(e.getStatus(), is(410));
+    }
+
+    @Test
+    void errorMessagesNeverCarryCredentialsOrRawBodies(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(400)
+            .withBody("{\"message\":\"bad key sk-lf-secret123 for pk-lf-pub456 Basic dGVzdDp0ZXN0\"}")));
+
+        var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
+        assertThat(e.getMessage(), containsString("bad key"));
+        assertThat(e.getMessage().contains("sk-lf-secret123"), is(false));
+        assertThat(e.getMessage().contains("pk-lf-pub456"), is(false));
+        assertThat(e.getMessage().contains("dGVzdDp0ZXN0"), is(false));
+    }
+
+    @Test
+    void nonJsonErrorBodyIsDropped(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(502).withBody("<html>token=abc</html>")));
+
+        var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
+        assertThat(e.getMessage(), containsString("HTTP 502"));
+        assertThat(e.getMessage().contains("token=abc"), is(false));
+    }
+
+    @Test
+    void limitsAreBounded(WireMockRuntimeInfo wm) {
+        var valid = task(wm).id("list").type(List.class.getName());
+        assertThat(modelValidator.isValid(valid.build()).isPresent(), is(false));
+        assertThat(modelValidator.isValid(task(wm).id("list").type(List.class.getName()).maxResults(Property.ofValue(10001)).build()).isPresent(), is(true));
+        assertThat(modelValidator.isValid(task(wm).id("list").type(List.class.getName()).maxObservations(Property.ofValue(100001)).build()).isPresent(), is(true));
     }
 }

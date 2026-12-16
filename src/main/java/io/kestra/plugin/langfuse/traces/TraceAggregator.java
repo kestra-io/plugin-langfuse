@@ -4,12 +4,16 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
 
+import io.kestra.plugin.langfuse.LangfuseClient;
+
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Langfuse Cloud removed the trace endpoints, so a trace is rebuilt from its observations
@@ -62,11 +66,11 @@ final class TraceAggregator {
         state.sessionId = firstNonNull(state.sessionId, observation.get("sessionId"));
         state.tags = firstNonNull(state.tags, observation.get("tags"));
         state.environment = firstNonNull(state.environment, observation.get("environment"));
-        var start = instant(observation.get("startTime"));
+        var start = instant("startTime", observation.get("startTime"));
         if (start != null && (state.start == null || start.isBefore(state.start))) {
             state.start = start;
         }
-        var end = instant(observation.get("endTime"));
+        var end = instant("endTime", observation.get("endTime"));
         if (end != null && (state.end == null || end.isAfter(state.end))) {
             state.end = end;
         }
@@ -101,8 +105,30 @@ final class TraceAggregator {
         return result;
     }
 
-    static Instant instant(Object value) {
-        return value == null ? null : Instant.parse(String.valueOf(value));
+    static Instant instant(String field, Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(String.valueOf(value));
+        } catch (DateTimeParseException e) {
+            throw new IllegalStateException("Langfuse returned an invalid observation " + field + " '" + value + "', expected an ISO-8601 instant.", e);
+        }
+    }
+
+    /**
+     * Scans observations until the cursor ends, {@code consumer} returns false or {@code cap} observations were read.
+     * Returns true when more than {@code cap} observations exist, so the caller knows its view is incomplete.
+     */
+    static boolean scan(LangfuseClient client, Map<String, Object> query, int pageSize, int cap, String resource, Predicate<Map<String, Object>> consumer) {
+        var seen = new long[1];
+        client.walk("/v2/observations", query, pageSize, cap + 1L, resource, observation -> {
+            if (++seen[0] > cap) {
+                return false;
+            }
+            return consumer.test(observation);
+        });
+        return seen[0] > cap;
     }
 
     private static Object firstNonNull(Object current, Object candidate) {
