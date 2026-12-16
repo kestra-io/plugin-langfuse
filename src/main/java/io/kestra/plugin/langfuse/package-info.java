@@ -1,7 +1,7 @@
 @PluginSubGroup(
     title = "Langfuse",
-    description = "Langfuse plugin for Kestra",
-    categories = PluginSubGroup.PluginCategory.DATA
+    description = "Manage Langfuse prompts, read traces and write evaluation scores from Kestra flows.",
+    categories = PluginSubGroup.PluginCategory.AI
 )
 package io.kestra.plugin.langfuse;
 

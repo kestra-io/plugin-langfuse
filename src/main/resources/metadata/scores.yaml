@@ -1,0 +1,8 @@
+group: io.kestra.plugin.langfuse.scores
+name: "langfuse-scores"
+title: "Langfuse Scores"
+description: "Tasks for creating and listing Langfuse scores."
+body: "Attach numeric, categorical or boolean evaluation scores to traces and observations, and list existing scores."
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

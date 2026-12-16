@@ -1,0 +1,23 @@
+id: langfuse_score_traces
+namespace: company.team
+
+tasks:
+  - id: list_traces
+    type: io.kestra.plugin.langfuse.traces.List
+    host: "http://localhost:18098"
+    publicKey: "pk"
+    secretKey: "sk"
+    fetchType: FETCH
+
+  - id: score
+    type: io.kestra.plugin.langfuse.scores.Create
+    host: "http://localhost:18098"
+    publicKey: "pk"
+    secretKey: "sk"
+    traceId: "{{ outputs.list_traces.rows[0].id }}"
+    name: quality
+    value: "0.9"
+
+  - id: log_score
+    type: io.kestra.plugin.core.log.Log
+    message: "Created score {{ outputs.score.scoreId }}"

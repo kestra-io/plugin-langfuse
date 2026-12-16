@@ -39,14 +39,30 @@
 
 ## Why
 
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
+Flows that call LLMs need the same prompts, traces and evaluation scores that Langfuse holds. This plugin lets a flow fetch or publish prompts, read traces, write scores, and react to new prompt versions or traces, on Langfuse Cloud or a self-hosted instance.
 
 ## What
 
-- Provides plugin components under `io.kestra.plugin.langfuse`.
-- Includes classes such as `Example`, `Trigger`.
+- Prompts (`io.kestra.plugin.langfuse.prompts`): `Get`, `Create`, `UpdateLabels`, `Trigger`.
+- Traces (`io.kestra.plugin.langfuse.traces`): `List`, `Get`, `Trigger`.
+- Scores (`io.kestra.plugin.langfuse.scores`): `Create`, `List`.
+
+## Usage
+
+```yaml
+id: langfuse_get_prompt
+namespace: company.team
+
+tasks:
+  - id: get_prompt
+    type: io.kestra.plugin.langfuse.prompts.Get
+    publicKey: "{{ secret('LANGFUSE_PUBLIC_KEY') }}"
+    secretKey: "{{ secret('LANGFUSE_SECRET_KEY') }}"
+    name: support-agent
+    label: production
+```
+
+`host` defaults to `https://cloud.langfuse.com` (EU). Use `https://us.cloud.langfuse.com` for the US cloud or your own URL when self-hosting.
 
 ## Running Kestra locally with this plugin
 

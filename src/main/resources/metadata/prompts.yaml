@@ -1,0 +1,8 @@
+group: io.kestra.plugin.langfuse.prompts
+name: "langfuse-prompts"
+title: "Langfuse Prompts"
+description: "Tasks and trigger for fetching, creating and relabeling Langfuse prompts."
+body: "Fetch a prompt by name, label or version, create a new prompt version, move labels between versions, and start a flow when the version behind a label changes."
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

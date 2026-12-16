@@ -1,0 +1,85 @@
+package io.kestra.plugin.langfuse;
+
+import io.kestra.core.models.annotations.PluginProperty;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.RunnableTask;
+import io.kestra.core.models.tasks.common.FetchType;
+import io.kestra.core.runners.RunContext;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lombok.Builder;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.ToString;
+import lombok.experimental.SuperBuilder;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+@SuperBuilder
+@ToString
+@EqualsAndHashCode
+@Getter
+@NoArgsConstructor
+public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask implements RunnableTask<FetchOutput> {
+    @Schema(
+        title = "Fetch type",
+        description = """
+            `FETCH_ONE` outputs the first matching row, `FETCH` outputs every matching row (up to `maxResults`), \
+            `STORE` writes every matching row (up to `maxResults`) to an Ion file in internal storage. Defaults to `FETCH`."""
+    )
+    @Builder.Default
+    @PluginProperty(group = "execution")
+    protected Property<FetchType> fetchType = Property.ofValue(FetchType.FETCH);
+
+    @Schema(
+        title = "Maximum number of results",
+        description = "Stops paging once this many rows have been read. Defaults to `1000`."
+    )
+    @Builder.Default
+    @PluginProperty(group = "processing")
+    protected Property<@Min(1) Integer> maxResults = Property.ofValue(1000);
+
+    @Schema(
+        title = "Page size",
+        description = "Number of rows requested per API call, from 1 to 100. Defaults to `50`."
+    )
+    @Builder.Default
+    @PluginProperty(group = "processing")
+    protected Property<@Min(1) @Max(100) Integer> pageSize = Property.ofValue(50);
+
+    @Schema(title = "From timestamp", description = "Only return rows created at or after this ISO-8601 instant, for example `2025-01-01T00:00:00Z`.")
+    @PluginProperty(group = "processing")
+    protected Property<Instant> fromTimestamp;
+
+    @Schema(title = "To timestamp", description = "Only return rows created before this ISO-8601 instant.")
+    @PluginProperty(group = "processing")
+    protected Property<Instant> toTimestamp;
+
+    protected abstract String path();
+
+    protected abstract String resource();
+
+    protected abstract Map<String, Object> filters(RunContext runContext) throws Exception;
+
+    @Override
+    public FetchOutput run(RunContext runContext) throws Exception {
+        var rFetchType = runContext.render(fetchType).as(FetchType.class).orElse(FetchType.FETCH);
+        var rMaxResults = rFetchType == FetchType.FETCH_ONE ? 1 : runContext.render(maxResults).as(Integer.class).orElse(1000);
+        var rPageSize = Math.min(runContext.render(pageSize).as(Integer.class).orElse(50), rMaxResults);
+
+        var query = new LinkedHashMap<>(filters(runContext));
+        runContext.render(fromTimestamp).as(Instant.class).ifPresent(value -> query.put("fromTimestamp", value.toString()));
+        runContext.render(toTimestamp).as(Instant.class).ifPresent(value -> query.put("toTimestamp", value.toString()));
+
+        runContext.logger().info("Listing Langfuse {}", resource());
+
+        try (var client = LangfuseClient.create(runContext, this); var collector = new FetchCollector(runContext, rFetchType)) {
+            client.walk(path(), query, rPageSize, rMaxResults, resource(), collector::add);
+            return collector.output();
+        }
+    }
+}
