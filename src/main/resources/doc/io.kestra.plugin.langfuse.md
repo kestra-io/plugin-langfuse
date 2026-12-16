@@ -58,8 +58,10 @@ match or `host` points to the wrong region.
 - `List` - lists scores through the v3 API, filtered by `name`, `traceId`, `observationId` (needs `traceId`), `dataType` and
   timestamps. Rows include `comment`, `metadata` and a `subject` (`kind`, `id`, `traceId`).
 
-Both list tasks (and `traces.Trigger`) share `fetchType` (`FETCH`, `FETCH_ONE`, `STORE`), `maxResults` (default `1000`)
-and `pageSize` (default `50`, the observation page size for `traces.List`), and output `size` plus `rows`, `row` or `uri`. Prefer `STORE` for large result sets.
+Both list tasks share `fetchType` (`FETCH`, `FETCH_ONE`, `STORE`), `maxResults` (default `1000`, at most `10000`)
+and `pageSize` (default `50`, the observation page size for `traces.List`), and output `size` plus `rows`, `row` or `uri`.
+Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fetchType` too, but accepts only `FETCH` and
+`STORE` (other values would drop traces) and has no `pageSize`.
 
 ## Triggers
 
@@ -67,9 +69,12 @@ and `pageSize` (default `50`, the observation page size for `traces.List`), and 
   The first poll only records the version. Outputs `name`, `label`, `version`, `previousVersion`.
 - `traces.Trigger` - detects new traces through the root observation of each trace and fires one execution per poll
   with every trace not delivered yet, oldest first. Rows carry the root observation fields only (no cost): use
-  `traces.Get` for the full trace. The first poll starts at `fromTimestamp`, or one `interval` before now. Outputs
-  `size` plus `rows` or `uri`.
+  `traces.Get` for the full trace. The first poll starts at `fromTimestamp`, or one `interval` before now. Each poll
+  reads at most `maxObservations` root observations (default `10000`); when the cap is hit it logs a warning and
+  retries on a shorter time window, and fails if even a one second window exceeds the cap. Outputs `size` plus
+  `rows` or `uri`.
 
 Both triggers poll every `PT1M` by default and keep their state in the namespace KV store, per flow and trigger id.
-If the KV write fails after an execution is emitted, the next poll can emit one duplicate. Traces ingested late with
-a timestamp older than the last delivered trace are not delivered.
+If the KV write fails after an execution is emitted, the next poll can emit one duplicate. A trace appears
+only once its root span has ended, so one that started before the newest delivered trace and ends after it is not
+delivered; the same goes for traces ingested late with an older timestamp.

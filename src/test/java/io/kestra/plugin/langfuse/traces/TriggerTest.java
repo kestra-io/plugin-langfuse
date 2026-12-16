@@ -7,6 +7,8 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.common.FetchType;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.storages.kv.KVMetadata;
+import io.kestra.core.storages.kv.KVValueAndMetadata;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.plugin.langfuse.TriggerTestContexts;
 import jakarta.inject.Inject;
@@ -180,30 +182,35 @@ class TriggerTest {
     }
 
     @Test
-    void nextPollStartsFromTheLastWindowThatFitted(WireMockRuntimeInfo wm) throws Exception {
-        var t1 = trace("t1", "2025-01-01T10:00:00.000Z");
-        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs(Scenario.STARTED)
-            .willReturn(okJson(page(t1, trace("t2", "2025-01-01T10:00:01.000Z"), trace("t3", "2025-06-01T00:00:00.000Z")))).willSetStateTo("halved"));
-        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("halved")
-            .willReturn(okJson(page(t1, trace("t2", "2025-01-01T10:00:01.000Z"), trace("t3", "2025-06-01T00:00:00.000Z")))).willSetStateTo("fits"));
-        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("fits")
-            .willReturn(okJson(page(t1))).willSetStateTo("later"));
-        stubFor(get(urlPathEqualTo(PATH)).inScenario("window").whenScenarioStateIs("later")
-            .willReturn(okJson(page())));
+    void traceThatEndsAfterAnEarlierPollIsStillDelivered(WireMockRuntimeInfo wm) throws Exception {
+        // A root observation only shows up once it ended: its start time is older than the previous poll.
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("long-run").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page())).willSetStateTo("ended"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("long-run").whenScenarioStateIs("ended")
+            .willReturn(okJson(page(trace("long", "2025-01-01T10:00:00.000Z")))));
 
-        var trigger = trigger(wm, FetchType.FETCH, 2);
+        var trigger = trigger(wm);
         var ctx = TriggerTestContexts.of(runContextFactory, trigger);
 
-        trigger.evaluate(ctx.getKey(), ctx.getValue());
-        var requestsAfterFirstPoll = findAll(getRequestedFor(urlPathEqualTo(PATH))).size();
-        var fittedEnd = Instant.parse(findAll(getRequestedFor(urlPathEqualTo(PATH))).getLast().queryParameter("toStartTime").firstValue());
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
 
-        trigger.evaluate(ctx.getKey(), ctx.getValue());
+        var second = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(second.isPresent(), is(true));
+        assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
+    }
 
-        var requests = findAll(getRequestedFor(urlPathEqualTo(PATH)));
-        assertThat("the second poll needs a single request", requests.size(), is(requestsAfterFirstPoll + 1));
-        var secondEnd = Instant.parse(requests.getLast().queryParameter("toStartTime").firstValue());
-        assertThat("the window grows gradually, it does not jump back to now", secondEnd.isBefore(Instant.now().minusSeconds(3600)), is(true));
-        assertThat(secondEnd.isAfter(fittedEnd), is(true));
+    @Test
+    void oldStateWithWindowMillisStillParses(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page(trace("t1", "2025-01-01T10:00:00.000Z")))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+        var runContext = ctx.getKey().getRunContext();
+        var key = "langfuse_traces_" + ctx.getValue().getFlowId().length() + "_" + ctx.getValue().getFlowId() + "_" + trigger.getId().length() + "_" + trigger.getId();
+        runContext.namespaceKv(ctx.getValue().getNamespace()).put(key, new KVValueAndMetadata(new KVMetadata(null, (Instant) null),
+            "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"boundaryIds\":[],\"windowMillis\":1000}"));
+
+        var result = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat(result.isPresent(), is(true));
     }
 }

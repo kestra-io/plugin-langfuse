@@ -119,7 +119,11 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     @PluginProperty(group = "execution")
     private Property<FetchType> fetchType = Property.ofValue(FetchType.FETCH);
 
-    @Schema(title = "Maximum number of traces per poll", description = "Traces beyond this cap are delivered by the next polls. Defaults to `1000`.")
+    @Schema(
+        title = "Maximum number of traces per poll",
+        description = """
+            Traces beyond this cap, from 1 to 10000, are delivered by the next polls. Defaults to `1000`."""
+    )
     @Builder.Default
     @PluginProperty(group = "processing")
     private Property<@Min(1) @Max(10000) Integer> maxResults = Property.ofValue(1000);
@@ -162,13 +166,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
             return Optional.empty();
         }
         var windowEnd = now;
-        if (watermark != null && watermark.getWindowMillis() != null) {
-            var grown = from.plus(Duration.ofMillis(watermark.getWindowMillis()).multipliedBy(2));
-            if (grown.isBefore(now)) {
-                windowEnd = grown;
-            }
-        }
-        var windowCut = windowEnd.isBefore(now);
+        var windowCut = false;
 
         var newest = new AtomicReference<>(from);
         var newestIds = new HashSet<String>(watermark != null ? watermark.getBoundaryIds() : Set.of());
@@ -218,10 +216,9 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         }
 
         // A fully scanned shorter window with every trace delivered can move the watermark to its end: nothing earlier is left.
-        var windowMillis = windowCut ? Duration.between(from, windowEnd).toMillis() : null;
         var next = windowCut && !limitedByMaxResults
-            ? new Watermark(windowEnd, new HashSet<>(), windowMillis)
-            : new Watermark(newest.get(), newestIds, windowMillis);
+            ? new Watermark(windowEnd, new HashSet<>())
+            : new Watermark(newest.get(), newestIds);
         if (delivered == 0) {
             if (watermark == null || windowCut) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
@@ -259,7 +256,5 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     private static class Watermark {
         private Instant timestamp;
         private Set<String> boundaryIds;
-        /** Length of the last window that fitted under maxObservations, so the next poll does not start from a full window again. */
-        private Long windowMillis;
     }
 }

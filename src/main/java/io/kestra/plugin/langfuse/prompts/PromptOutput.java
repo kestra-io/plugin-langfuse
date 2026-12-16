@@ -1,8 +1,8 @@
 package io.kestra.plugin.langfuse.prompts;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.kestra.core.models.tasks.Output;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.plugin.langfuse.LangfuseClient;
