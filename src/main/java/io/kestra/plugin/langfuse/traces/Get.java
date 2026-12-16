@@ -1,15 +1,13 @@
 package io.kestra.plugin.langfuse.traces;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
-import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.plugin.langfuse.AbstractLangfuseTask;
+import io.kestra.plugin.langfuse.LangfuseApiException;
 import io.kestra.plugin.langfuse.LangfuseClient;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -20,6 +18,8 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @SuperBuilder
@@ -29,7 +29,11 @@ import java.util.Map;
 @NoArgsConstructor
 @Schema(
     title = "Get a Langfuse trace",
-    description = "Fetches one trace by id, including its observations, scores, total cost and latency."
+    description = """
+        Fetches one trace by id. Langfuse Cloud removed its trace endpoint, so the trace is rebuilt from its observations \
+        (`/v2/observations`): the `trace` output has `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment`, \
+        `latency` (seconds), `totalCost` (sum over observations), `observationCount` and the `observations` list. \
+        Scores are not included, use `scores.List` with `traceId`."""
 )
 @Plugin(
     examples = {
@@ -53,18 +57,23 @@ import java.util.Map;
 
                   - id: log_cost
                     type: io.kestra.plugin.core.log.Log
-                    message: "Trace cost: {{ outputs.get_trace.trace.totalCost }}, latency: {{ outputs.get_trace.trace.latency }}"
+                    message: "Trace cost: {{ outputs.get_trace.trace.totalCost }}, latency: {{ outputs.get_trace.trace.latency }}s"
                 """
         )
     }
 )
 public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output> {
-    private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
+    private static final int MAX_OBSERVATIONS = 10000;
 
     @Schema(title = "Trace id", description = "Id of the trace to fetch.")
     @NotNull
     @PluginProperty(group = "main")
     private Property<String> traceId;
+
+    @Schema(title = "Include input and output", description = "Add the `input` and `output` of every observation. Can be large. Defaults to `false`.")
+    @Builder.Default
+    @PluginProperty(group = "advanced")
+    private Property<Boolean> includeInputOutput = Property.ofValue(false);
 
     @Override
     public Output run(RunContext runContext) throws Exception {
@@ -72,11 +81,23 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
             .orElseThrow(() -> new IllegalArgumentException("traceId is required to fetch a Langfuse trace."));
 
         runContext.logger().info("Fetching Langfuse trace '{}'", rTraceId);
+        var fields = TraceAggregator.FIELDS + ",time,model,prompt" + (runContext.render(includeInputOutput).as(Boolean.class).orElse(false) ? ",io" : "");
+        var query = Map.<String, Object>of("traceId", rTraceId, "fields", fields);
+
         try (var client = LangfuseClient.create(runContext, this)) {
-            var body = client.get("/traces/" + LangfuseClient.encode(rTraceId), Map.of(), "trace '" + rTraceId + "'");
-            return Output.builder()
-                .trace(MAPPER.convertValue(body, new TypeReference<Map<String, Object>>() {}))
-                .build();
+            var aggregator = new TraceAggregator();
+            var observations = new ArrayList<Map<String, Object>>();
+            client.walk("/v2/observations", query, 1000, MAX_OBSERVATIONS, "trace '" + rTraceId + "'", observation -> {
+                aggregator.add(observation);
+                observations.add(observation);
+                return true;
+            });
+            if (observations.isEmpty()) {
+                throw new LangfuseApiException("Langfuse could not find trace '" + rTraceId + "': it has no observations. Check the trace id, that the keys belong to the right project, and that the trace was ingested.", 404);
+            }
+            var trace = new LinkedHashMap<>(aggregator.traces().getFirst().data());
+            trace.put("observations", observations);
+            return Output.builder().trace(trace).build();
         }
     }
 
@@ -85,7 +106,7 @@ public class Get extends AbstractLangfuseTask implements RunnableTask<Get.Output
     public static class Output implements io.kestra.core.models.tasks.Output {
         @Schema(
             title = "Trace",
-            description = "The full trace as returned by Langfuse, including `observations`, `scores`, `totalCost`, `latency` and `htmlPath`."
+            description = "The trace rebuilt from its observations, with `observations` holding the raw observation objects."
         )
         private final Map<String, Object> trace;
     }

@@ -18,6 +18,8 @@ import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.UUID;
 
 @SuperBuilder
 @ToString
@@ -29,7 +31,7 @@ import java.util.LinkedHashMap;
     description = """
         Attaches an evaluation score to a trace, or to one observation of a trace when `observationId` is set. \
         `dataType` decides how `value` is read: `NUMERIC` expects a number, `BOOLEAN` expects `true`, `false`, `1` or `0`, \
-        `CATEGORICAL` expects a string."""
+        `CATEGORICAL` expects a string. Langfuse ingests scores asynchronously, so a score can take a few seconds to appear."""
 )
 @Plugin(
     examples = {
@@ -84,6 +86,13 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
     @PluginProperty(group = "main")
     private Property<DataType> dataType = Property.ofValue(DataType.NUMERIC);
 
+    @Schema(
+        title = "Score id",
+        description = "Optional id for the score. Langfuse accepts scores asynchronously and does not return an id, so the task sends this one (a random UUID when empty) and outputs it. Reusing an id updates that score."
+    )
+    @PluginProperty(group = "advanced")
+    private Property<String> scoreId;
+
     @Schema(title = "Comment", description = "Optional free-text comment stored with the score.")
     @PluginProperty(group = "advanced")
     private Property<String> comment;
@@ -98,7 +107,10 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
             .orElseThrow(() -> new IllegalArgumentException("value is required to create a Langfuse score."));
         var rDataType = runContext.render(dataType).as(DataType.class).orElse(DataType.NUMERIC);
 
+        var rScoreId = runContext.render(scoreId).as(String.class).orElseGet(() -> UUID.randomUUID().toString());
+
         var body = new LinkedHashMap<String, Object>();
+        body.put("id", rScoreId);
         body.put("traceId", rTraceId);
         body.put("name", rName);
         body.put("dataType", rDataType.name());
@@ -108,8 +120,11 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
 
         runContext.logger().info("Creating Langfuse score '{}' on trace '{}'", rName, rTraceId);
         try (var client = LangfuseClient.create(runContext, this)) {
-            var response = client.post("/scores", body, "score '" + rName + "' on trace '" + rTraceId + "'");
-            return Output.builder().scoreId(response.path("id").asText(null)).build();
+            var response = client.post("/scores", List.of(body), "score '" + rName + "' on trace '" + rTraceId + "'");
+            if (response.path("rejected").asInt(0) > 0) {
+                throw new IllegalStateException("Langfuse rejected the score '" + rName + "' on trace '" + rTraceId + "': " + response.path("errors"));
+            }
+            return Output.builder().scoreId(rScoreId).build();
         }
     }
 
@@ -134,7 +149,7 @@ public class Create extends AbstractLangfuseTask implements RunnableTask<Create.
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(title = "Score id", description = "Id of the created score.")
+        @Schema(title = "Score id", description = "Id of the score sent to Langfuse, generated when not set.")
         private final String scoreId;
     }
 }

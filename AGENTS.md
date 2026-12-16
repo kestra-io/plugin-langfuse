@@ -14,7 +14,7 @@
 
 ### Architecture
 
-Single-module plugin, source packages under `io.kestra.plugin.langfuse`. It calls the Langfuse REST API (`<host>/api/public`) with HTTP Basic auth (public key as user, secret key as password) through Kestra's HTTP client. The official `langfuse-java` SDK is not used: version 0.3.0 has no trace list/get nor v2 scores list endpoints and bypasses Kestra's HTTP client.
+Single-module plugin, source packages under `io.kestra.plugin.langfuse`. It calls the Langfuse REST API (`<host>/api/public`) with HTTP Basic auth (public key as user, secret key as password) through Kestra's HTTP client. The official `langfuse-java` SDK is not used: version 0.3.0 has no trace list/get nor scores list endpoints and bypasses Kestra's HTTP client. Langfuse Cloud removed `/traces` and `/v2/scores` (HTTP 410): traces are rebuilt from `/v2/observations` (`TraceAggregator`), scores are listed with `/v3/scores` and created with the batch `POST /scores`. Both list endpoints use cursor pagination.
 
 No infrastructure is needed. Tests use WireMock.
 
@@ -25,7 +25,7 @@ No infrastructure is needed. Tests use WireMock.
 - `io.kestra.plugin.langfuse.AbstractLangfuseTask`, `AbstractLangfuseTrigger`: connection properties for tasks and triggers; the trigger base also keeps state in the namespace KV store.
 - `io.kestra.plugin.langfuse.AbstractLangfuseListTask`: shared `fetchType`, `maxResults`, `pageSize` and timestamps for list tasks; `FetchCollector` and `FetchOutput` build `rows`/`row`/`uri`/`size`.
 - `io.kestra.plugin.langfuse.prompts.Get`, `Create`, `UpdateLabels`, `Trigger`; output `PromptOutput`.
-- `io.kestra.plugin.langfuse.traces.List`, `Get`, `Trigger`.
+- `io.kestra.plugin.langfuse.traces.List`, `Get`, `Trigger`; `TraceAggregator` groups observations by trace id.
 - `io.kestra.plugin.langfuse.scores.Create`, `List`.
 
 ### Project Structure

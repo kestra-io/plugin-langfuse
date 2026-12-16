@@ -6,7 +6,10 @@ import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.langfuse.AbstractLangfuseListTask;
+import io.kestra.plugin.langfuse.LangfuseClient;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
+import lombok.Builder;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -14,6 +17,7 @@ import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
 import java.util.Map;
+import java.util.function.Consumer;
 
 @SuperBuilder
 @ToString
@@ -23,7 +27,11 @@ import java.util.Map;
 @Schema(
     title = "List Langfuse traces",
     description = """
-        Lists traces matching the filters, newest first, paging until `maxResults` or the end of the results. \
+        Lists traces matching the filters. Langfuse Cloud removed its trace list endpoint, so traces are rebuilt from \
+        observations (`/v2/observations`) grouped by trace id. Each row has `id`, `name`, `timestamp` (start of the first observation), \
+        `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over observations) and `observationCount`. \
+        `fromTimestamp` and `toTimestamp` filter on observation start time. When more traces match than `maxResults`, or the scan \
+        reaches `maxObservations`, the totals of the traces at the boundary may be incomplete. \
         Use `fetchType: STORE` for large result sets: rows are written to an Ion file in internal storage instead of the execution output."""
 )
 @Plugin(
@@ -75,10 +83,13 @@ public class List extends AbstractLangfuseListTask {
     @PluginProperty(group = "processing")
     private Property<java.util.List<String>> tags;
 
-    @Override
-    protected String path() {
-        return "/traces";
-    }
+    @Schema(
+        title = "Maximum number of observations",
+        description = "Safety cap on the observations scanned to build the traces. Defaults to `10000`."
+    )
+    @Builder.Default
+    @PluginProperty(group = "advanced")
+    private Property<@Min(1) Integer> maxObservations = Property.ofValue(10000);
 
     @Override
     protected String resource() {
@@ -86,7 +97,31 @@ public class List extends AbstractLangfuseListTask {
     }
 
     @Override
+    protected String fromParameter() {
+        return "fromStartTime";
+    }
+
+    @Override
+    protected String toParameter() {
+        return "toStartTime";
+    }
+
+    @Override
     protected Map<String, Object> filters(RunContext runContext) throws Exception {
-        return TraceFilters.of(runContext, name, userId, sessionId, tags);
+        return TraceAggregator.filters(runContext, name, userId, sessionId, tags);
+    }
+
+    @Override
+    protected void read(LangfuseClient client, Map<String, Object> query, int pageSize, int maxResults, Consumer<Map<String, Object>> sink, RunContext runContext) throws Exception {
+        var rMaxObservations = runContext.render(maxObservations).as(Integer.class).orElse(10000);
+        var aggregator = new TraceAggregator();
+        client.walk("/v2/observations", query, Math.min(runContext.render(this.pageSize).as(Integer.class).orElse(50), rMaxObservations), rMaxObservations, "traces", observation -> {
+            if (aggregator.size() >= maxResults && !aggregator.contains(observation)) {
+                return false;
+            }
+            aggregator.add(observation);
+            return true;
+        });
+        aggregator.traces().stream().limit(maxResults).forEach(trace -> sink.accept(trace.data()));
     }
 }

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
@@ -26,7 +27,7 @@ import static org.hamcrest.Matchers.is;
 @KestraTest
 @WireMockTest
 class TriggerTest {
-    private static final String PATH = "/api/public/traces";
+    private static final String PATH = "/api/public/v2/observations";
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -42,12 +43,12 @@ class TriggerTest {
             .build();
     }
 
-    private static String page(String... traces) {
-        return "{\"data\":[" + String.join(",", traces) + "],\"meta\":{\"page\":1,\"limit\":100,\"totalItems\":" + traces.length + ",\"totalPages\":1}}";
+    private static String page(String... observations) {
+        return "{\"data\":[" + String.join(",", observations) + "],\"meta\":{}}";
     }
 
     private static String trace(String id, String timestamp) {
-        return "{\"id\":\"" + id + "\",\"timestamp\":\"" + timestamp + "\"}";
+        return "{\"id\":\"o-" + id + "\",\"traceId\":\"" + id + "\",\"startTime\":\"" + timestamp + "\",\"isRootObservation\":true,\"traceName\":\"chat\"}";
     }
 
     @Test
@@ -58,9 +59,9 @@ class TriggerTest {
 
         stubFor(get(urlPathEqualTo(PATH)).inScenario("traces").whenScenarioStateIs(Scenario.STARTED)
             .willReturn(okJson(page(t1, t2))).willSetStateTo("second"));
-        // Langfuse's inclusive fromTimestamp returns the boundary traces again
+        // The inclusive fromStartTime returns the boundary traces again, in no guaranteed order
         stubFor(get(urlPathEqualTo(PATH)).inScenario("traces").whenScenarioStateIs("second")
-            .willReturn(okJson(page(t1, t2, t3))).willSetStateTo("third"));
+            .willReturn(okJson(page(t3, t2, t1))).willSetStateTo("third"));
         stubFor(get(urlPathEqualTo(PATH)).inScenario("traces").whenScenarioStateIs("third")
             .willReturn(okJson(page(t3))));
 
@@ -78,7 +79,7 @@ class TriggerTest {
         var third = trigger.evaluate(ctx.getKey(), ctx.getValue());
         assertThat("an already delivered trace must not re-fire", third.isPresent(), is(false));
 
-        verify(getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("fromTimestamp", matching("2025-01-01T10:00:00Z")));
+        verify(getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("fromStartTime", matching("2025-01-01T10:00:00Z")).withQueryParam("isRootObservation", equalTo("true")));
     }
 
     @Test

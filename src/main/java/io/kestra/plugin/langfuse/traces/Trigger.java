@@ -46,6 +46,9 @@ import java.util.concurrent.atomic.AtomicReference;
     title = "Trigger a flow on new Langfuse traces",
     description = """
         Polls traces oldest first and starts one execution per poll carrying every trace not delivered yet. \
+        Langfuse Cloud removed its trace list endpoint, so new traces are detected through the root observation of each trace \
+        (`/v2/observations`, `isRootObservation`). Rows have `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment` and `latency` \
+        of the root observation; they carry no cost, use `traces.Get` for the full trace. \
         The watermark (timestamp of the newest delivered trace and the ids delivered at that timestamp) is stored in the \
         namespace KV store, per flow and trigger, so a trace is never delivered twice. \
         The first poll starts at `fromTimestamp` when set, otherwise at the start of the polling interval before now. \
@@ -126,42 +129,50 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
             ? watermark.getTimestamp()
             : runContext.render(fromTimestamp).as(Instant.class).orElseGet(() -> Instant.now().minus(interval));
 
-        var query = new LinkedHashMap<>(TraceFilters.of(runContext, name, userId, sessionId, tags));
-        query.put("fromTimestamp", from.toString());
-        query.put("orderBy", "timestamp.asc");
+        var query = new LinkedHashMap<>(TraceAggregator.filters(runContext, name, userId, sessionId, tags));
+        query.put("fromStartTime", from.toString());
+        query.put("isRootObservation", true);
+        query.put("fields", "core,basic,metrics,trace_context");
 
         var newest = new AtomicReference<>(from);
         var newestIds = new HashSet<String>(watermark != null ? watermark.getBoundaryIds() : Set.of());
-        var delivered = new long[1];
+        var delivered = 0L;
         FetchOutput output;
 
         try (var client = LangfuseClient.create(runContext, this); var collector = new FetchCollector(runContext, rFetchType)) {
-            client.walk("/traces", query, Math.min(100, rMaxResults), rMaxResults, "traces", trace -> {
-                var id = String.valueOf(trace.get("id"));
-                var timestamp = Instant.parse(String.valueOf(trace.get("timestamp")));
-                if (timestamp.isBefore(newest.get()) || (timestamp.equals(newest.get()) && newestIds.contains(id))) {
-                    return;
-                }
-                if (timestamp.isAfter(newest.get())) {
-                    newest.set(timestamp);
+            var aggregator = new TraceAggregator();
+            client.walk("/v2/observations", query, 1000, Long.MAX_VALUE, "traces", observation -> {
+                aggregator.add(observation);
+                return true;
+            });
+
+            var pending = aggregator.traces().reversed().stream()
+                .filter(trace -> trace.timestamp() != null)
+                .filter(trace -> !trace.timestamp().isBefore(from))
+                .filter(trace -> watermark == null || !trace.timestamp().equals(watermark.getTimestamp()) || !watermark.getBoundaryIds().contains(trace.id()))
+                .limit(rMaxResults)
+                .toList();
+            for (var trace : pending) {
+                if (trace.timestamp().isAfter(newest.get())) {
+                    newest.set(trace.timestamp());
                     newestIds.clear();
                 }
-                newestIds.add(id);
-                collector.add(trace);
-                delivered[0]++;
-            });
+                newestIds.add(trace.id());
+                collector.add(trace.data());
+                delivered++;
+            }
             output = collector.output();
         }
 
         var next = new Watermark(newest.get(), newestIds);
-        if (delivered[0] == 0) {
+        if (delivered == 0) {
             if (watermark == null) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
             }
             return Optional.empty();
         }
 
-        logger.info("{} new Langfuse trace(s) up to {}", delivered[0], newest.get());
+        logger.info("{} new Langfuse trace(s) up to {}", delivered, newest.get());
         var execution = TriggerService.generateExecution(this, conditionContext, context, output);
         writeState(runContext, context.getNamespace(), key, serialize(next));
         return Optional.of(execution);

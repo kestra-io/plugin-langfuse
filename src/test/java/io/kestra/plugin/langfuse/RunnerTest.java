@@ -8,6 +8,7 @@ import io.kestra.core.models.flows.State;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -22,10 +23,10 @@ import static org.hamcrest.Matchers.is;
 class RunnerTest {
     @BeforeEach
     void stubs() {
-        stubFor(get(urlPathEqualTo("/api/public/traces")).willReturn(okJson("""
-            {"data":[{"id":"t1","name":"chat"}],"meta":{"page":1,"limit":50,"totalItems":1,"totalPages":1}}
+        stubFor(get(urlPathEqualTo("/api/public/v2/observations")).willReturn(okJson("""
+            {"data":[{"id":"o1","traceId":"t1","startTime":"2025-01-01T10:00:00Z","traceName":"chat"}],"meta":{}}
             """)));
-        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(okJson("{\"id\":\"s1\"}")));
+        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(aResponse().withStatus(202).withBody("{\"message\":\"Accepted\"}")));
     }
 
     @Test

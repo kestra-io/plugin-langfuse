@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
@@ -36,12 +37,13 @@ class ListTest {
     }
 
     @Test
-    void listsAcrossPages(WireMockRuntimeInfo wm) throws Exception {
-        stubFor(get(urlPathEqualTo("/api/public/v2/scores")).withQueryParam("page", equalTo("1")).withQueryParam("name", equalTo("quality")).willReturn(okJson("""
-            {"data":[{"id":"s1","name":"quality","value":0.9}],"meta":{"page":1,"limit":1,"totalItems":2,"totalPages":2}}
+    void listsAcrossCursorPages(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo("/api/public/v3/scores")).withQueryParam("cursor", absent()).withQueryParam("name", equalTo("quality"))
+            .withQueryParam("fields", equalTo("details,subject")).willReturn(okJson("""
+            {"data":[{"id":"s1","name":"quality","value":0.9,"subject":{"kind":"trace","id":"t1"}}],"meta":{"limit":1,"cursor":"c2"}}
             """)));
-        stubFor(get(urlPathEqualTo("/api/public/v2/scores")).withQueryParam("page", equalTo("2")).willReturn(okJson("""
-            {"data":[{"id":"s2","name":"quality","value":0.5}],"meta":{"page":2,"limit":1,"totalItems":2,"totalPages":2}}
+        stubFor(get(urlPathEqualTo("/api/public/v3/scores")).withQueryParam("cursor", equalTo("c2")).willReturn(okJson("""
+            {"data":[{"id":"s2","name":"quality","value":0.5}],"meta":{"limit":1}}
             """)));
 
         var output = task(wm).name(Property.ofValue("quality")).pageSize(Property.ofValue(1)).build().run(runContextFactory.of(Map.of()));
@@ -52,8 +54,15 @@ class ListTest {
     }
 
     @Test
+    void observationIdRequiresTraceId(WireMockRuntimeInfo wm) {
+        var task = task(wm).observationId(Property.ofValue("o1")).build();
+
+        assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of(Map.of())));
+    }
+
+    @Test
     void notFound(WireMockRuntimeInfo wm) {
-        stubFor(get(urlPathEqualTo("/api/public/v2/scores")).willReturn(aResponse().withStatus(404)));
+        stubFor(get(urlPathEqualTo("/api/public/v3/scores")).willReturn(aResponse().withStatus(404)));
 
         var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
         assertThat(e.getStatus(), is(404));

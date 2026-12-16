@@ -14,11 +14,15 @@ import java.time.Instant;
 import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
@@ -30,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @KestraTest
 @WireMockTest
 class ListTest {
+    private static final String PATH = "/api/public/v2/observations";
+
     @Inject
     private RunContextFactory runContextFactory;
 
@@ -40,38 +46,74 @@ class ListTest {
             .secretKey(Property.ofValue("sk"));
     }
 
+    private static String observation(String id, String traceId, String start, String end, double cost, boolean root) {
+        return """
+            {"id":"%s","traceId":"%s","startTime":"%s","endTime":"%s","name":"obs-%s","isRootObservation":%s,"userId":"u1","sessionId":"s1",
+             "totalCost":%s,"traceName":"chat","tags":["prod"],"environment":"default"}
+            """.formatted(id, traceId, start, end, id, root, cost);
+    }
+
+    /** Two cursor pages: trace t1 spans both pages, trace t2 only the second. */
     private void stubTwoPages() {
-        stubFor(get(urlPathEqualTo("/api/public/traces")).withQueryParam("page", equalTo("1")).willReturn(okJson("""
-            {"data":[{"id":"t1","name":"chat"},{"id":"t2","name":"chat"}],"meta":{"page":1,"limit":2,"totalItems":3,"totalPages":2}}
-            """)));
-        stubFor(get(urlPathEqualTo("/api/public/traces")).withQueryParam("page", equalTo("2")).willReturn(okJson("""
-            {"data":[{"id":"t3","name":"chat"}],"meta":{"page":2,"limit":2,"totalItems":3,"totalPages":2}}
-            """)));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("cursor", absent()).willReturn(okJson("""
+            {"data":[%s,%s],"meta":{"cursor":"c2"}}
+            """.formatted(
+            observation("o1", "t1", "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true),
+            observation("o2", "t1", "2025-01-01T10:00:01Z", "2025-01-01T10:00:02Z", 0.002, false)))));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("cursor", equalTo("c2")).willReturn(okJson("""
+            {"data":[%s,%s],"meta":{}}
+            """.formatted(
+            observation("o3", "t1", "2025-01-01T10:00:02Z", "2025-01-01T10:00:03Z", 0.003, false),
+            observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
     }
 
     @Test
-    void fetchPagesThroughAllResults(WireMockRuntimeInfo wm) throws Exception {
+    void groupsObservationsByTraceAcrossCursorPages(WireMockRuntimeInfo wm) throws Exception {
         stubTwoPages();
 
         var output = task(wm)
-            .pageSize(Property.ofValue(2))
             .name(Property.ofValue("chat"))
+            .tags(Property.ofValue(java.util.List.of("prod")))
+            .userId(Property.ofValue("u1"))
             .fromTimestamp(Property.ofValue(Instant.parse("2025-01-01T00:00:00Z")))
             .build()
             .run(runContextFactory.of(Map.of()));
 
-        assertThat(output.getSize(), is(3L));
-        assertThat(output.getRows(), hasSize(3));
-        assertThat(output.getRows().get(2).get("id"), is("t3"));
+        assertThat(output.getSize(), is(2L));
+        var newest = output.getRows().getFirst();
+        assertThat(newest.get("id"), is("t1"));
+        assertThat(newest.get("name"), is("chat"));
+        assertThat(newest.get("totalCost"), is(0.006));
+        assertThat(newest.get("latency"), is(4.0));
+        assertThat(newest.get("observationCount"), is(3));
+        assertThat(newest.get("userId"), is("u1"));
+        assertThat(output.getRows().get(1).get("id"), is("t2"));
+
+        verify(getRequestedFor(urlPathEqualTo(PATH))
+            .withQueryParam("fromStartTime", equalTo("2025-01-01T00:00:00Z"))
+            .withQueryParam("userId", equalTo("u1"))
+            .withQueryParam("filter", containing("traceName"))
+            .withQueryParam("filter", containing("all of")));
     }
 
     @Test
-    void maxResultsCapsPaging(WireMockRuntimeInfo wm) throws Exception {
+    void maxResultsCapsTraces(WireMockRuntimeInfo wm) throws Exception {
         stubTwoPages();
 
-        var output = task(wm).pageSize(Property.ofValue(2)).maxResults(Property.ofValue(2)).build().run(runContextFactory.of(Map.of()));
+        var output = task(wm).maxResults(Property.ofValue(1)).build().run(runContextFactory.of(Map.of()));
 
-        assertThat(output.getRows(), hasSize(2));
+        assertThat(output.getRows(), hasSize(1));
+        assertThat(output.getRows().getFirst().get("id"), is("t1"));
+    }
+
+    @Test
+    void maxObservationsCapsTheScan(WireMockRuntimeInfo wm) throws Exception {
+        stubTwoPages();
+
+        var output = task(wm).maxObservations(Property.ofValue(2)).pageSize(Property.ofValue(2)).build().run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getRows(), hasSize(1));
+        assertThat(output.getRows().getFirst().get("observationCount"), is(2));
     }
 
     @Test
@@ -89,15 +131,15 @@ class ListTest {
     void store(WireMockRuntimeInfo wm) throws Exception {
         stubTwoPages();
 
-        var output = task(wm).pageSize(Property.ofValue(2)).fetchType(Property.ofValue(FetchType.STORE)).build().run(runContextFactory.of(Map.of()));
+        var output = task(wm).fetchType(Property.ofValue(FetchType.STORE)).build().run(runContextFactory.of(Map.of()));
 
-        assertThat(output.getSize(), is(3L));
+        assertThat(output.getSize(), is(2L));
         assertThat(output.getUri(), is(notNullValue()));
     }
 
     @Test
     void unauthorized(WireMockRuntimeInfo wm) {
-        stubFor(get(urlPathEqualTo("/api/public/traces")).willReturn(aResponse().withStatus(401)));
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(401)));
 
         var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
         assertThat(e.getMessage(), containsString("publicKey and secretKey"));
@@ -105,9 +147,17 @@ class ListTest {
 
     @Test
     void rateLimitSurfacesRetryAfter(WireMockRuntimeInfo wm) {
-        stubFor(get(urlPathEqualTo("/api/public/traces")).willReturn(aResponse().withStatus(429).withHeader("Retry-After", "7")));
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(429).withHeader("Retry-After", "7")));
 
         var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
         assertThat(e.getMessage(), containsString("Retry-After: 7"));
+    }
+
+    @Test
+    void removedEndpointIsReported(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(410)));
+
+        var e = assertThrows(LangfuseApiException.class, () -> task(wm).build().run(runContextFactory.of(Map.of())));
+        assertThat(e.getStatus(), is(410));
     }
 }

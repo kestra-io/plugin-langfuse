@@ -21,7 +21,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Thin wrapper over Kestra's HTTP client for the Langfuse public API. The official SDK is not used:
@@ -94,34 +94,33 @@ public final class LangfuseClient implements Closeable {
     }
 
     /**
-     * Walks a paginated endpoint returning `{data: [...], meta: {totalPages}}`, passing each item to
-     * {@code consumer} until the pages or {@code maxResults} are exhausted. Returns the number of items seen.
+     * Walks a cursor-paginated endpoint returning `{data: [...], meta: {cursor}}`, passing each item to
+     * {@code consumer} until the cursor is absent, {@code maxResults} is reached or {@code consumer} returns false.
+     * Returns the number of items seen.
      */
-    public long walk(String path, Map<String, Object> query, int pageSize, long maxResults, String resource, Consumer<Map<String, Object>> consumer) {
+    public long walk(String path, Map<String, Object> query, int pageSize, long maxResults, String resource, Predicate<Map<String, Object>> consumer) {
         long seen = 0;
-        var page = 1;
+        String cursor = null;
         while (seen < maxResults) {
             var params = new LinkedHashMap<>(query);
-            params.put("page", page);
             params.put("limit", pageSize);
+            params.put("cursor", cursor);
             var body = get(path, params, resource);
-            var data = body.path("data");
-            if (!data.isArray() || data.isEmpty()) {
-                break;
-            }
-            for (var item : data) {
+            for (var item : body.path("data")) {
                 if (seen >= maxResults) {
                     return seen;
                 }
-                consumer.accept(MAPPER.convertValue(item, new TypeReference<Map<String, Object>>() {}));
                 seen++;
+                if (!consumer.test(MAPPER.convertValue(item, new TypeReference<Map<String, Object>>() {}))) {
+                    return seen;
+                }
             }
-            var totalPages = body.path("meta").path("totalPages");
-            var hasMore = totalPages.isNumber() ? page < totalPages.asInt() : data.size() >= pageSize;
-            if (!hasMore) {
+            var next = body.path("meta").path("cursor").asText(null);
+            // A page can be empty while a cursor is present; only an absent or repeated cursor ends the walk.
+            if (next == null || next.isBlank() || next.equals(cursor)) {
                 break;
             }
-            page++;
+            cursor = next;
         }
         return seen;
     }

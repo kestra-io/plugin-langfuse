@@ -18,6 +18,7 @@ import lombok.experimental.SuperBuilder;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 @SuperBuilder
 @ToString
@@ -37,7 +38,7 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
 
     @Schema(
         title = "Maximum number of results",
-        description = "Stops paging once this many rows have been read. Defaults to `1000`."
+        description = "Stops once this many rows have been read. Defaults to `1000`."
     )
     @Builder.Default
     @PluginProperty(group = "processing")
@@ -45,7 +46,7 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
 
     @Schema(
         title = "Page size",
-        description = "Number of rows requested per API call, from 1 to 100. Defaults to `50`."
+        description = "Number of items requested per API call, from 1 to 100. Defaults to `50`."
     )
     @Builder.Default
     @PluginProperty(group = "processing")
@@ -59,11 +60,16 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
     @PluginProperty(group = "processing")
     protected Property<Instant> toTimestamp;
 
-    protected abstract String path();
-
     protected abstract String resource();
 
+    protected abstract String fromParameter();
+
+    protected abstract String toParameter();
+
     protected abstract Map<String, Object> filters(RunContext runContext) throws Exception;
+
+    /** Reads at most {@code maxResults} rows with the given filters and passes each one to {@code sink}. */
+    protected abstract void read(LangfuseClient client, Map<String, Object> query, int pageSize, int maxResults, Consumer<Map<String, Object>> sink, RunContext runContext) throws Exception;
 
     @Override
     public FetchOutput run(RunContext runContext) throws Exception {
@@ -72,13 +78,13 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
         var rPageSize = Math.min(runContext.render(pageSize).as(Integer.class).orElse(50), rMaxResults);
 
         var query = new LinkedHashMap<>(filters(runContext));
-        runContext.render(fromTimestamp).as(Instant.class).ifPresent(value -> query.put("fromTimestamp", value.toString()));
-        runContext.render(toTimestamp).as(Instant.class).ifPresent(value -> query.put("toTimestamp", value.toString()));
+        runContext.render(fromTimestamp).as(Instant.class).ifPresent(value -> query.put(fromParameter(), value.toString()));
+        runContext.render(toTimestamp).as(Instant.class).ifPresent(value -> query.put(toParameter(), value.toString()));
 
         runContext.logger().info("Listing Langfuse {}", resource());
 
         try (var client = LangfuseClient.create(runContext, this); var collector = new FetchCollector(runContext, rFetchType)) {
-            client.walk(path(), query, rPageSize, rMaxResults, resource(), collector::add);
+            read(client, query, rPageSize, rMaxResults, collector::add, runContext);
             return collector.output();
         }
     }

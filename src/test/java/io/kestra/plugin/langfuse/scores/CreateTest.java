@@ -41,26 +41,26 @@ class CreateTest {
 
     @Test
     void numericScore(WireMockRuntimeInfo wm) throws Exception {
-        stubFor(post(urlPathEqualTo("/api/public/scores")).withBasicAuth("pk", "sk").willReturn(okJson("{\"id\":\"s1\"}")));
+        stubFor(post(urlPathEqualTo("/api/public/scores")).withBasicAuth("pk", "sk").willReturn(aResponse().withStatus(202).withBody("{\"message\":\"Accepted\"}")));
 
-        var output = task(wm).value(Property.ofValue("0.9")).observationId(Property.ofValue("o1")).comment(Property.ofValue("good")).build()
+        var output = task(wm).scoreId(Property.ofValue("s-1")).value(Property.ofValue("0.9")).observationId(Property.ofValue("o1")).comment(Property.ofValue("good")).build()
             .run(runContextFactory.of(Map.of()));
 
-        assertThat(output.getScoreId(), is("s1"));
+        assertThat(output.getScoreId(), is("s-1"));
         verify(postRequestedFor(urlPathEqualTo("/api/public/scores")).withRequestBody(equalToJson("""
-            {"traceId":"t1","observationId":"o1","name":"quality","value":0.9,"dataType":"NUMERIC","comment":"good"}
+            [{"id":"s-1","traceId":"t1","observationId":"o1","name":"quality","value":0.9,"dataType":"NUMERIC","comment":"good"}]
             """)));
     }
 
     @Test
     void booleanAndCategoricalValuesAreTyped(WireMockRuntimeInfo wm) throws Exception {
-        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(okJson("{\"id\":\"s2\"}")));
+        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(aResponse().withStatus(202).withBody("{\"message\":\"Accepted\"}")));
 
         task(wm).value(Property.ofValue("true")).dataType(Property.ofValue(Create.DataType.BOOLEAN)).build().run(runContextFactory.of(Map.of()));
         task(wm).value(Property.ofValue("helpful")).dataType(Property.ofValue(Create.DataType.CATEGORICAL)).build().run(runContextFactory.of(Map.of()));
 
-        verify(postRequestedFor(urlPathEqualTo("/api/public/scores")).withRequestBody(equalToJson("{\"value\":1,\"dataType\":\"BOOLEAN\"}", true, true)));
-        verify(postRequestedFor(urlPathEqualTo("/api/public/scores")).withRequestBody(equalToJson("{\"value\":\"helpful\",\"dataType\":\"CATEGORICAL\"}", true, true)));
+        verify(postRequestedFor(urlPathEqualTo("/api/public/scores")).withRequestBody(equalToJson("[{\"value\":1,\"dataType\":\"BOOLEAN\"}]", true, true)));
+        verify(postRequestedFor(urlPathEqualTo("/api/public/scores")).withRequestBody(equalToJson("[{\"value\":\"helpful\",\"dataType\":\"CATEGORICAL\"}]", true, true)));
     }
 
     @Test
@@ -69,6 +69,26 @@ class CreateTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of(Map.of())));
         assertThat(e.getMessage(), containsString("NUMERIC"));
+    }
+
+    @Test
+    void generatesScoreIdWhenNotSet(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(aResponse().withStatus(202).withBody("{\"message\":\"Accepted\"}")));
+
+        var output = task(wm).value(Property.ofValue("1")).build().run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getScoreId().length(), is(36));
+    }
+
+    @Test
+    void rejectedScoreFails(WireMockRuntimeInfo wm) {
+        stubFor(post(urlPathEqualTo("/api/public/scores")).willReturn(aResponse().withStatus(207)
+            .withBody("{\"accepted\":0,\"rejected\":1,\"errors\":[{\"id\":\"x\",\"error\":\"trace not found\"}]}")));
+
+        var task = task(wm).value(Property.ofValue("1")).build();
+
+        var e = assertThrows(IllegalStateException.class, () -> task.run(runContextFactory.of(Map.of())));
+        assertThat(e.getMessage(), containsString("trace not found"));
     }
 
     @Test

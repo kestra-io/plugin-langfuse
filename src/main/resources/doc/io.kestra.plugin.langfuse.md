@@ -22,7 +22,10 @@ match or `host` points to the wrong region.
 - **`version` is renamed `promptVersion` on inputs.** `version` is reserved by Kestra for tasks. Outputs still use `version`.
 - **Rate limits.** A `429` fails the task with the `Retry-After` value in the message. Add a `retry` on the task to wait and try again.
 - **`latest` cannot be set.** Langfuse manages the `latest` label itself.
-- **No official SDK.** The plugin calls the REST API through Kestra's HTTP client, because the Java SDK has no trace list/get nor v2 scores list endpoints.
+- **Langfuse Cloud removed endpoints.** `GET /api/public/traces`, `GET /api/public/traces/{id}` and `GET /api/public/v2/scores` return `410`. The plugin uses `GET /api/public/v2/observations` for traces and `GET /api/public/v3/scores` for scores, and `POST /api/public/scores` in its batch form. Older self-hosted Langfuse versions without these endpoints are not supported.
+- **Traces are rebuilt from observations.** Langfuse no longer lists traces, so `traces.List`, `traces.Get` and `traces.Trigger` group observations by trace id. `fromTimestamp` and `toTimestamp` filter on observation start time.
+- **Scores are ingested asynchronously.** `scores.Create` sends its own score id (random unless `scoreId` is set) and outputs it; a score can take a few seconds to appear.
+- **No official SDK.** The plugin calls the REST API through Kestra's HTTP client, because the Java SDK has no trace list/get nor scores list endpoints and bypasses Kestra's HTTP client.
 
 ## Tasks
 
@@ -37,24 +40,31 @@ match or `host` points to the wrong region.
 
 ### Traces (`io.kestra.plugin.langfuse.traces`)
 
-- `List` - lists traces, filtered by `name`, `userId`, `sessionId`, `tags`, `fromTimestamp`, `toTimestamp`.
-- `Get` - fetches one trace by `traceId` with observations, scores, cost and latency, in the `trace` output.
+- `List` - lists traces, filtered by `name`, `userId`, `sessionId`, `tags`, `fromTimestamp`, `toTimestamp`. Rows have
+  `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over
+  observations) and `observationCount`. `maxObservations` (default `10000`) caps the scan; totals of traces at the
+  boundary may be incomplete when the cap or `maxResults` is hit.
+- `Get` - fetches one trace by `traceId`: the same fields as a `List` row plus the `observations`, in the `trace`
+  output. `includeInputOutput` adds observation input and output. Scores are not included, use `scores.List`.
 
 ### Scores (`io.kestra.plugin.langfuse.scores`)
 
 - `Create` - scores a `traceId` (optionally one `observationId`). `dataType` is `NUMERIC` (default), `BOOLEAN` or
   `CATEGORICAL`; `value` must match it.
-- `List` - lists scores, filtered by `name`, `traceId`, `observationId`, `userId`, `dataType` and timestamps.
+- `List` - lists scores through the v3 API, filtered by `name`, `traceId`, `observationId` (needs `traceId`), `dataType` and
+  timestamps. Rows include `comment`, `metadata` and a `subject` (`kind`, `id`, `traceId`).
 
 Both list tasks (and `traces.Trigger`) share `fetchType` (`FETCH`, `FETCH_ONE`, `STORE`), `maxResults` (default `1000`)
-and `pageSize` (default `50`), and output `size` plus `rows`, `row` or `uri`. Prefer `STORE` for large result sets.
+and `pageSize` (default `50`, the observation page size for `traces.List`), and output `size` plus `rows`, `row` or `uri`. Prefer `STORE` for large result sets.
 
 ## Triggers
 
 - `prompts.Trigger` - polls the version behind `name` and `label` (default `production`) and fires when it changes.
   The first poll only records the version. Outputs `name`, `label`, `version`, `previousVersion`.
-- `traces.Trigger` - polls traces oldest first and fires one execution per poll with every trace not delivered yet.
-  The first poll starts at `fromTimestamp`, or one `interval` before now. Outputs `size` plus `rows` or `uri`.
+- `traces.Trigger` - detects new traces through the root observation of each trace and fires one execution per poll
+  with every trace not delivered yet, oldest first. Rows carry the root observation fields only (no cost): use
+  `traces.Get` for the full trace. The first poll starts at `fromTimestamp`, or one `interval` before now. Outputs
+  `size` plus `rows` or `uri`.
 
 Both triggers poll every `PT1M` by default and keep their state in the namespace KV store, per flow and trigger id.
 If the KV write fails after an execution is emitted, the next poll can emit one duplicate. Traces ingested late with
