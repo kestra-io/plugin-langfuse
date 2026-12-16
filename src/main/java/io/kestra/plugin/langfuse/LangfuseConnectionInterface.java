@@ -9,7 +9,7 @@ public interface LangfuseConnectionInterface {
     String HOST_DESCRIPTION = """
         Base URL of your Langfuse instance, without the `/api/public` suffix (it is appended automatically). \
         Use `https://cloud.langfuse.com` for the EU cloud (default), `https://us.cloud.langfuse.com` for the US cloud, \
-        or the URL of your self-hosted instance.""";
+        or the URL of your self-hosted instance, which may be on a private network: the host is not restricted to public addresses.""";
 
     String PUBLIC_KEY_TITLE = "Langfuse public key";
     String PUBLIC_KEY_DESCRIPTION = "Public key of the project API key pair (starts with `pk-lf-`). Used as the HTTP Basic username.";

@@ -64,6 +64,8 @@ tasks:
 
 `host` defaults to `https://cloud.langfuse.com` (EU). Use `https://us.cloud.langfuse.com` for the US cloud or your own URL when self-hosting.
 
+`host` is not restricted to public addresses, so it can point at a self-hosted Langfuse on a private network. Flow authors who can set it can reach any address the Kestra worker can reach. If that matters, restrict who can edit flows, or run workers on a network with limited egress.
+
 ## Running Kestra locally with this plugin
 
 1. Build the shadow JAR: `./gradlew shadowJar`. The output lands in `build/libs/`.

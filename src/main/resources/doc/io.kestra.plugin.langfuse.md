@@ -17,6 +17,10 @@ Create keys in the Langfuse project settings. Store them as Kestra secrets, or s
 [plugin defaults](https://kestra.io/docs/workflow-components/plugin-defaults). A `401` means the key pair does not
 match or `host` points to the wrong region.
 
+## Network access
+
+`host` is not restricted to public addresses, so it can point at a self-hosted Langfuse on a private network. Flow authors who can set it can reach any address the Kestra worker can reach. If that matters, restrict who can edit flows, or run workers on a network with limited egress.
+
 ## Gotchas
 
 - **`version` is renamed `promptVersion` on inputs.** `version` is reserved by Kestra for tasks. Outputs still use `version`.
