@@ -40,14 +40,16 @@ match or `host` points to the wrong region.
   messages for chat prompts) and `config`.
 - `Create` - creates a new version. `promptType` `TEXT` uses `text`, `CHAT` uses `messages`. Optional `labels`, `tags`,
   `config`, `commitMessage`. Langfuse moves a label from the previous version to the new one.
-- `UpdateLabels` - replaces the labels of `promptVersion` with `labels`.
+- `UpdateLabels` - replaces the labels of `promptVersion` with `labels`: the current labels are read first and the others
+  are sent as `removeLabels`, because `newLabels` alone only adds.
 
 ### Traces (`io.kestra.plugin.langfuse.traces`)
 
 - `List` - lists traces, filtered by `name`, `userId`, `sessionId`, `tags`, `fromTimestamp`, `toTimestamp`. Rows have
   `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over
-  observations) and `observationCount`. `maxObservations` (default `10000`) caps the scan; totals of traces at the
-  boundary may be incomplete when the cap or `maxResults` is hit.
+  observations) and `observationCount`. The newest `maxResults` traces are picked from their root observations, then all
+  their observations are loaded, so totals are complete. `maxObservations` (default `10000`) caps each of the two
+  scans; totals of the last traces may be incomplete when it is hit.
 - `Get` - fetches one trace by `traceId`: the same fields as a `List` row plus the `observations`, in the `trace`
   output. `includeInputOutput` adds observation input and output. Scores are not included, use `scores.List`.
 
@@ -59,7 +61,7 @@ match or `host` points to the wrong region.
   timestamps. Rows include `comment`, `metadata` and a `subject` (`kind`, `id`, `traceId`).
 
 Both list tasks share `fetchType` (`FETCH`, `FETCH_ONE`, `STORE`), `maxResults` (default `1000`, at most `10000`)
-and `pageSize` (default `50`, the observation page size for `traces.List`), and output `size` plus `rows`, `row` or `uri`.
+and `pageSize` (default `50` and at most `100` for `scores.List`, default and maximum `1000` for `traces.List`, where it is the observation page size), and output `size` plus `rows`, `row` or `uri`.
 Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fetchType` too, but accepts only `FETCH` and
 `STORE` (other values would drop traces) and has no `pageSize`.
 
@@ -71,12 +73,13 @@ Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fet
   with every trace not delivered yet, oldest first. Rows carry the root observation fields only (no cost): use
   `traces.Get` for the full trace. Langfuse only shows a trace once its root span has ended, so each poll only reads
   traces that started at least `settleDelay` ago (default `PT5M`, `PT0S` reads up to now): new traces arrive up to
-  `settleDelay` late, and a trace running longer than `settleDelay` can still be missed once a later-starting trace
-  was delivered. The first poll starts at `fromTimestamp`, or one `interval` before the end of its window. Each poll
+  `settleDelay` late. Each poll also re-reads `overlap` (default `PT15M`) before the watermark and skips the trace ids
+  already delivered, kept in the KV store, so traces that become visible late are delivered and a trace with several
+  root observations fires once. The first poll starts at `fromTimestamp`, or one `interval` before the end of its window. Each poll
   reads at most `maxObservations` root observations (default `10000`); when the cap is hit it logs a warning and
   retries on a shorter time window, and fails if even a one second window exceeds the cap. After such a cut window the
   watermark is the end of that window, not the start of the newest delivered trace. Outputs `size` plus `rows` or `uri`.
 
 Both triggers poll every `PT1M` by default and keep their state in the namespace KV store, per flow and trigger id.
-If the KV write fails after an execution is emitted, the next poll can emit one duplicate. Traces ingested
-late with a start time older than the watermark are not delivered.
+If the KV write fails after an execution is emitted, the next poll can emit one duplicate. A trace that only becomes
+visible when its start time is more than `overlap` older than the newest delivered trace is not delivered.

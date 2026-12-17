@@ -27,8 +27,8 @@ import java.util.Map;
 @Schema(
     title = "Update the labels of a Langfuse prompt version",
     description = """
-        Replaces the labels of one prompt version with the given list. Langfuse moves a label that is \
-        already on another version of the same prompt to this one. The `latest` label is managed by Langfuse and cannot be set."""
+        Replaces the labels of one prompt version with the given list: the current labels are read first and the ones not in the list are removed. \
+        Langfuse moves a label that is already on another version of the same prompt to this one. The `latest` label is managed by Langfuse and cannot be set."""
 )
 @Plugin(
     examples = {
@@ -85,9 +85,13 @@ public class UpdateLabels extends AbstractLangfuseTask implements RunnableTask<P
 
         runContext.logger().info("Setting labels {} on Langfuse prompt '{}' version {}", rLabels, rName, rVersion);
         try (var client = LangfuseClient.create(runContext, this)) {
+            var current = PromptOutput.fetch(client, rName, null, rVersion).getLabels();
+            var removed = (current == null ? List.<String>of() : current).stream()
+                .filter(label -> !rLabels.contains(label) && !"latest".equals(label))
+                .toList();
             var body = client.patch(
                 "/v2/prompts/" + LangfuseClient.encode(rName) + "/versions/" + rVersion,
-                Map.of("newLabels", rLabels),
+                Map.of("newLabels", rLabels, "removeLabels", removed),
                 "prompt '" + rName + "' version " + rVersion
             );
             return PromptOutput.from(body);

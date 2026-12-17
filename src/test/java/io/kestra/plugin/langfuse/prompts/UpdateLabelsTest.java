@@ -13,7 +13,9 @@ import java.util.List;
 import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.patch;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
@@ -39,10 +41,44 @@ class UpdateLabelsTest {
             .labels(Property.ofValue(labels));
     }
 
+    private static void stubCurrent(String labels) {
+        stubFor(get(urlPathEqualTo("/api/public/v2/prompts/support-agent")).withQueryParam("version", equalTo("3"))
+            .willReturn(okJson("{\"name\":\"support-agent\",\"version\":3,\"type\":\"text\",\"prompt\":\"x\",\"labels\":" + labels + ",\"config\":{}}")));
+    }
+
+    @Test
+    void removesLabelsNotInTheList(WireMockRuntimeInfo wm) throws Exception {
+        stubCurrent("[\"staging\",\"production\",\"latest\"]");
+        stubFor(patch(urlPathEqualTo("/api/public/v2/prompts/support-agent/versions/3"))
+            .withRequestBody(equalToJson("{\"newLabels\":[\"production\"],\"removeLabels\":[\"staging\"]}"))
+            .willReturn(okJson("""
+                {"name":"support-agent","version":3,"type":"text","prompt":"x","labels":["production"],"config":{}}
+                """)));
+
+        var output = task(wm, List.of("production")).build().run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getLabels(), is(List.of("production")));
+    }
+
+    @Test
+    void emptyListRemovesEveryLabel(WireMockRuntimeInfo wm) throws Exception {
+        stubCurrent("[\"staging\",\"production\"]");
+        stubFor(patch(urlPathEqualTo("/api/public/v2/prompts/support-agent/versions/3"))
+            .withRequestBody(equalToJson("{\"newLabels\":[],\"removeLabels\":[\"staging\",\"production\"]}"))
+            .willReturn(okJson("""
+                {"name":"support-agent","version":3,"type":"text","prompt":"x","labels":[],"config":{}}
+                """)));
+
+        var output = task(wm, List.of()).build().run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getLabels(), is(List.of()));
+    }
+
     @Test
     void replacesLabels(WireMockRuntimeInfo wm) throws Exception {
+        stubCurrent("[]");
         stubFor(patch(urlPathEqualTo("/api/public/v2/prompts/support-agent/versions/3"))
-            .withRequestBody(equalToJson("{\"newLabels\":[\"production\"]}"))
+            .withRequestBody(equalToJson("{\"newLabels\":[\"production\"],\"removeLabels\":[]}"))
             .willReturn(okJson("""
                 {"name":"support-agent","version":3,"type":"text","prompt":"x","labels":["production"],"config":{}}
                 """)));
@@ -55,7 +91,7 @@ class UpdateLabelsTest {
 
     @Test
     void versionNotFound(WireMockRuntimeInfo wm) {
-        stubFor(patch(urlPathEqualTo("/api/public/v2/prompts/support-agent/versions/3")).willReturn(aResponse().withStatus(404)));
+        stubFor(get(urlPathEqualTo("/api/public/v2/prompts/support-agent")).willReturn(aResponse().withStatus(404)));
 
         var e = assertThrows(LangfuseApiException.class, () -> task(wm, List.of("production")).build().run(runContextFactory.of(Map.of())));
         assertThat(e.getMessage(), containsString("prompt 'support-agent' version 3"));

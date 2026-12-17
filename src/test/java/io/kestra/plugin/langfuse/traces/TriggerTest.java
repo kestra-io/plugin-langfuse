@@ -93,7 +93,7 @@ class TriggerTest {
         var third = trigger.evaluate(ctx.getKey(), ctx.getValue());
         assertThat("an already delivered trace must not re-fire", third.isPresent(), is(false));
 
-        verify(getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("fromStartTime", matching("2025-01-01T10:00:00Z")).withQueryParam("isRootObservation", equalTo("true")));
+        verify(getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("fromStartTime", matching("2025-01-01T09:45:00Z")).withQueryParam("isRootObservation", equalTo("true")));
     }
 
     @Test
@@ -213,6 +213,68 @@ class TriggerTest {
 
         var result = trigger.evaluate(ctx.getKey(), ctx.getValue());
         assertThat(result.isPresent(), is(true));
+    }
+
+    private static String observation(String id, String traceId, String timestamp) {
+        return "{\"id\":\"" + id + "\",\"traceId\":\"" + traceId + "\",\"startTime\":\"" + timestamp + "\",\"isRootObservation\":true,\"traceName\":\"chat\"}";
+    }
+
+    @Test
+    void traceVisibleAfterALaterStartingOneIsStillDelivered(WireMockRuntimeInfo wm) throws Exception {
+        var late = trace("late", "2025-01-01T10:55:00.000Z");
+        var newer = trace("newer", "2025-01-01T11:00:00.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(newer))).willSetStateTo("visible"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late").whenScenarioStateIs("visible")
+            .willReturn(okJson(page(newer, late))).willSetStateTo("done"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late").whenScenarioStateIs("done")
+            .willReturn(okJson(page(newer, late))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).get().getTrigger().getVariables().get("size"), is(1L));
+
+        var second = trigger.evaluate(ctx.getKey(), ctx.getValue());
+        assertThat("the trace older than the watermark is delivered through the overlap", second.isPresent(), is(true));
+        assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
+        assertThat(windowParameter("fromStartTime"), is(Instant.parse("2025-01-01T10:45:00Z")));
+
+        assertThat("both are delivered now", trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+    }
+
+    @Test
+    void traceWithTwoRootsIsDeliveredOnce(WireMockRuntimeInfo wm) throws Exception {
+        var first = observation("root-a", "t1", "2025-01-01T10:00:00.000Z");
+        var second = observation("root-b", "t1", "2025-01-01T10:00:30.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("roots").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(first))).willSetStateTo("both"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("roots").whenScenarioStateIs("both")
+            .willReturn(okJson(page(second, first))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(true));
+        assertThat("the second root must not fire the trace again", trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+    }
+
+    @Test
+    void deliveredIdsOlderThanTheOverlapArePruned(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("prune").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(trace("old", "2025-01-01T10:00:00.000Z")))).willSetStateTo("newer"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("prune").whenScenarioStateIs("newer")
+            .willReturn(okJson(page(trace("new", "2025-01-01T11:00:00.000Z")))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        var key = "langfuse_traces_" + ctx.getValue().getFlowId().length() + "_" + ctx.getValue().getFlowId() + "_" + trigger.getId().length() + "_" + trigger.getId();
+        var state = ctx.getKey().getRunContext().namespaceKv(ctx.getValue().getNamespace()).getValue(key).orElseThrow().value().toString();
+        assertThat(state, containsString("\"new\""));
+        assertThat(state.contains("\"old\""), is(false));
     }
 
     private Trigger.TriggerBuilder<?, ?> plainTrigger(WireMockRuntimeInfo wm) {

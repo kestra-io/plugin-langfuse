@@ -17,6 +17,8 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -31,8 +33,9 @@ import java.util.function.Consumer;
         Lists traces matching the filters. Langfuse Cloud removed its trace list endpoint, so traces are rebuilt from \
         observations (`/v2/observations`) grouped by trace id. Each row has `id`, `name`, `timestamp` (start of the first observation), \
         `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over observations) and `observationCount`. \
-        `fromTimestamp` and `toTimestamp` filter on observation start time. When more traces match than `maxResults`, or the scan \
-        reaches `maxObservations`, the totals of the traces at the boundary may be incomplete. \
+        `fromTimestamp` and `toTimestamp` filter on the start time of the root observation. The newest `maxResults` traces are picked \
+        from their root observations first, then every observation of each picked trace is loaded, so totals are complete. \
+        When a scan reaches `maxObservations`, a warning is logged and the totals of the last traces may be incomplete. \
         Use `fetchType: STORE` for large result sets: rows are written to an Ion file in internal storage instead of the execution output."""
 )
 @Plugin(
@@ -68,6 +71,8 @@ import java.util.function.Consumer;
     }
 )
 public class List extends AbstractLangfuseListTask {
+    private static final int TRACE_PAGE_SIZE = 1000;
+
     @Schema(title = "Name", description = "Only return traces with this name.")
     @PluginProperty(group = "processing")
     private Property<String> name;
@@ -87,7 +92,7 @@ public class List extends AbstractLangfuseListTask {
     @Schema(
         title = "Maximum number of observations",
         description = """
-            Safety cap on the observations scanned to build the traces, from 1 to 100000. A warning is logged when it is reached. Defaults to `10000`."""
+            Safety cap, from 1 to 100000, applied separately to the root observations scanned to pick the traces and to the observations loaded for the picked traces. A warning is logged when it is reached. Defaults to `10000`."""
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -114,19 +119,54 @@ public class List extends AbstractLangfuseListTask {
     }
 
     @Override
+    protected int defaultPageSize() {
+        return 1000;
+    }
+
+    @Override
+    protected int maxPageSize() {
+        return 1000;
+    }
+
+    @Override
     protected void read(LangfuseClient client, Map<String, Object> query, int pageSize, int maxResults, Consumer<Map<String, Object>> sink, RunContext runContext) throws Exception {
         var rMaxObservations = runContext.render(maxObservations).as(Integer.class).orElse(10000);
-        var aggregator = new TraceAggregator();
-        var truncated = TraceAggregator.scan(client, query, Math.min(runContext.render(this.pageSize).as(Integer.class).orElse(50), rMaxObservations), rMaxObservations, "traces", observation -> {
-            if (aggregator.size() >= maxResults && !aggregator.contains(observation)) {
+
+        var rootQuery = new LinkedHashMap<>(query);
+        rootQuery.put("isRootObservation", true);
+        rootQuery.put("fields", "core");
+        var traceIds = new LinkedHashSet<String>();
+        var rootsTruncated = TraceAggregator.scan(client, rootQuery, Math.min(pageSize, rMaxObservations), rMaxObservations, "traces", root -> {
+            var traceId = root.get("traceId");
+            if (traceId == null) {
+                return true;
+            }
+            if (traceIds.size() >= maxResults && !traceIds.contains(String.valueOf(traceId))) {
                 return false;
             }
-            aggregator.add(observation);
+            traceIds.add(String.valueOf(traceId));
             return true;
         });
-        if (truncated) {
-            runContext.logger().warn("Stopped after {} observations (maxObservations): totals of the traces at the boundary may be incomplete.", rMaxObservations);
+        if (rootsTruncated) {
+            runContext.logger().warn("Stopped after {} root observations (maxObservations): older traces were not listed.", rMaxObservations);
         }
-        aggregator.traces().stream().limit(maxResults).forEach(trace -> sink.accept(trace.data()));
+
+        var aggregator = new TraceAggregator();
+        var remaining = rMaxObservations;
+        for (var traceId : traceIds) {
+            var loaded = new int[1];
+            var cap = remaining;
+            var truncated = TraceAggregator.scan(client, Map.of("traceId", traceId, "fields", TraceAggregator.FIELDS), TRACE_PAGE_SIZE, cap, "trace '" + traceId + "'", observation -> {
+                loaded[0]++;
+                aggregator.add(observation);
+                return true;
+            });
+            remaining -= loaded[0];
+            if (truncated || remaining <= 0) {
+                runContext.logger().warn("Stopped after {} observations (maxObservations): the totals of trace '{}' and of any trace after it may be incomplete.", rMaxObservations, traceId);
+                break;
+            }
+        }
+        aggregator.traces().forEach(trace -> sink.accept(trace.data()));
     }
 }

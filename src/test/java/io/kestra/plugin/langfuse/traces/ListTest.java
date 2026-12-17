@@ -57,18 +57,23 @@ class ListTest {
             """.formatted(id, traceId, start, end, id, root, cost);
     }
 
-    /** Two cursor pages: trace t1 spans both pages, trace t2 only the second. */
+    /** Root observations come on two cursor pages, newest first; each trace is then loaded by its own query. */
     private void stubTwoPages() {
-        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("cursor", absent()).willReturn(okJson("""
-            {"data":[%s,%s],"meta":{"cursor":"c2"}}
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("isRootObservation", equalTo("true")).withQueryParam("cursor", absent()).willReturn(okJson("""
+            {"data":[%s],"meta":{"cursor":"c2"}}
+            """.formatted(observation("o1", "t1", "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true)))));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("isRootObservation", equalTo("true")).withQueryParam("cursor", equalTo("c2")).willReturn(okJson("""
+            {"data":[%s],"meta":{}}
+            """.formatted(observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t1")).willReturn(okJson("""
+            {"data":[%s,%s,%s],"meta":{}}
             """.formatted(
             observation("o1", "t1", "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true),
-            observation("o2", "t1", "2025-01-01T10:00:01Z", "2025-01-01T10:00:02Z", 0.002, false)))));
-        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("cursor", equalTo("c2")).willReturn(okJson("""
-            {"data":[%s,%s],"meta":{}}
-            """.formatted(
-            observation("o3", "t1", "2025-01-01T10:00:02Z", "2025-01-01T10:00:03Z", 0.003, false),
-            observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
+            observation("o2", "t1", "2025-01-01T10:00:01Z", "2025-01-01T10:00:02Z", 0.002, false),
+            observation("o3", "t1", "2025-01-01T10:00:02Z", "2025-01-01T10:00:03Z", 0.003, false)))));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t2")).willReturn(okJson("""
+            {"data":[%s],"meta":{}}
+            """.formatted(observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
     }
 
     @Test
@@ -94,6 +99,7 @@ class ListTest {
         assertThat(output.getRows().get(1).get("id"), is("t2"));
 
         verify(getRequestedFor(urlPathEqualTo(PATH))
+            .withQueryParam("isRootObservation", equalTo("true"))
             .withQueryParam("fromStartTime", equalTo("2025-01-01T00:00:00Z"))
             .withQueryParam("userId", equalTo("u1"))
             .withQueryParam("filter", containing("traceName"))
@@ -107,7 +113,20 @@ class ListTest {
         var output = task(wm).maxResults(Property.ofValue(1)).build().run(runContextFactory.of(Map.of()));
 
         assertThat(output.getRows(), hasSize(1));
-        assertThat(output.getRows().getFirst().get("id"), is("t1"));
+        var trace = output.getRows().getFirst();
+        assertThat(trace.get("id"), is("t1"));
+        assertThat("a picked trace keeps all its observations", trace.get("observationCount"), is(3));
+        assertThat(trace.get("totalCost"), is(0.006));
+        verify(0, getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t2")));
+    }
+
+    @Test
+    void defaultsToOneThousandObservationsPerPage(WireMockRuntimeInfo wm) throws Exception {
+        stubTwoPages();
+
+        task(wm).build().run(runContextFactory.of(Map.of()));
+
+        verify(getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("isRootObservation", equalTo("true")).withQueryParam("limit", equalTo("1000")));
     }
 
     @Test
@@ -128,6 +147,7 @@ class ListTest {
 
         assertThat(output.getSize(), is(1L));
         assertThat(output.getRow().get("id"), is("t1"));
+        assertThat(output.getRow().get("observationCount"), is(3));
         assertThat(output.getRows(), nullValue());
     }
 

@@ -46,11 +46,10 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
 
     @Schema(
         title = "Page size",
-        description = "Number of items requested per API call, from 1 to 100. Defaults to `50`."
+        description = "Number of items requested per API call, from 1 to 1000. Defaults to `50` for scores and `1000` for traces. Scores accept at most `100`; a larger value is lowered to `100`."
     )
-    @Builder.Default
     @PluginProperty(group = "processing")
-    protected Property<@Min(1) @Max(100) Integer> pageSize = Property.ofValue(50);
+    protected Property<@Min(1) @Max(1000) Integer> pageSize;
 
     @Schema(
         title = "From timestamp",
@@ -63,6 +62,14 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
     @Schema(title = "To timestamp", description = "Only return rows created before this ISO-8601 instant.")
     @PluginProperty(group = "processing")
     protected Property<Instant> toTimestamp;
+
+    protected int defaultPageSize() {
+        return 50;
+    }
+
+    protected int maxPageSize() {
+        return 100;
+    }
 
     protected abstract String resource();
 
@@ -79,7 +86,7 @@ public abstract class AbstractLangfuseListTask extends AbstractLangfuseTask impl
     public FetchOutput run(RunContext runContext) throws Exception {
         var rFetchType = runContext.render(fetchType).as(FetchType.class).orElse(FetchType.FETCH);
         var rMaxResults = rFetchType == FetchType.FETCH_ONE ? 1 : runContext.render(maxResults).as(Integer.class).orElse(1000);
-        var rPageSize = Math.min(runContext.render(pageSize).as(Integer.class).orElse(50), rMaxResults);
+        var rPageSize = Math.min(Math.min(runContext.render(pageSize).as(Integer.class).orElse(defaultPageSize()), maxPageSize()), rMaxResults);
 
         var query = new LinkedHashMap<>(filters(runContext));
         runContext.render(fromTimestamp).as(Instant.class).ifPresent(value -> query.put(fromParameter(), value.toString()));
