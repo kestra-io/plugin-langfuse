@@ -2,7 +2,7 @@ group: io.kestra.plugin.langfuse
 name: "langfuse"
 title: "Langfuse"
 description: "Langfuse plugin for Kestra"
-body: ""
+body: "Manage Langfuse prompts, read traces and write evaluation scores from Kestra flows, on Langfuse Cloud or a self-hosted instance, and react to new prompt versions and new traces."
 videos: []
 createdBy: "Kestra Core Team"
 managedBy: "Kestra Core Team"

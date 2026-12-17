@@ -1,0 +1,8 @@
+group: io.kestra.plugin.langfuse.traces
+name: "langfuse-traces"
+title: "Langfuse Traces"
+description: "Tasks and trigger for listing and reading Langfuse traces."
+body: "List traces with filters and paging, fetch a single trace with its observations, cost and latency, and start a flow when new traces arrive."
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

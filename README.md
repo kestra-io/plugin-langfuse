@@ -39,14 +39,32 @@
 
 ## Why
 
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
+Flows that call LLMs need the same prompts, traces and evaluation scores that Langfuse holds. This plugin lets a flow fetch or publish prompts, read traces, write scores, and react to new prompt versions or traces, on Langfuse Cloud or a self-hosted instance.
 
 ## What
 
-- Provides plugin components under `io.kestra.plugin.langfuse`.
-- Includes classes such as `Example`, `Trigger`.
+- Prompts (`io.kestra.plugin.langfuse.prompts`): `Get`, `Create`, `UpdateLabels`, `Trigger`.
+- Traces (`io.kestra.plugin.langfuse.traces`): `List`, `Get`, `Trigger`.
+- Scores (`io.kestra.plugin.langfuse.scores`): `Create`, `List`.
+
+## Usage
+
+```yaml
+id: langfuse_get_prompt
+namespace: company.team
+
+tasks:
+  - id: get_prompt
+    type: io.kestra.plugin.langfuse.prompts.Get
+    publicKey: "{{ secret('LANGFUSE_PUBLIC_KEY') }}"
+    secretKey: "{{ secret('LANGFUSE_SECRET_KEY') }}"
+    name: support-agent
+    label: production
+```
+
+`host` defaults to `https://cloud.langfuse.com` (EU). Use `https://us.cloud.langfuse.com` for the US cloud or your own URL when self-hosting.
+
+`host` is not restricted to public addresses, so it can point at a self-hosted Langfuse on a private network. Flow authors who can set it can reach any address the Kestra worker can reach, and they can send the keys there. The plugin calls Langfuse through Kestra's HTTP client, so `kestra.tasks.http.allowed-list` and `denied-list` (see the Kestra security hardening docs, "HTTP task URL filtering") can limit the reachable hosts. This applies on Kestra 2.0 and later; Kestra 1.3.x has no such check. When the keys come from [plugin defaults](https://kestra.io/docs/workflow-components/plugin-defaults), force `host` in the same defaults so a flow cannot override it. Also consider restricting who can edit flows, or run workers on a network with limited egress.
 
 ## Running Kestra locally with this plugin
 
