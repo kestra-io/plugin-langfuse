@@ -293,6 +293,49 @@ class TriggerTest {
     }
 
     @Test
+    void lateSecondRootOfADeliveredTraceDoesNotFireItAgainAfterAnotherTrace(WireMockRuntimeInfo wm) throws Exception {
+        var a = observation("root-a", "t1", "2025-01-01T10:00:00.000Z");
+        var late = observation("root-b", "t1", "2025-01-01T10:05:00.000Z");
+        var next = trace("t2", "2025-01-01T10:17:00.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late-root").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(a))).willSetStateTo("second"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late-root").whenScenarioStateIs("second")
+            .willReturn(okJson(page(a, next))).willSetStateTo("third"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("late-root").whenScenarioStateIs("third")
+            .willReturn(okJson(page(late, next))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).get().getTrigger().getVariables().get("size"), is(1L));
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).get().getTrigger().getVariables().get("size"), is(1L));
+        assertThat("the late root must not fire the first trace again", trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+    }
+
+    @Test
+    void raisingTheOverlapDoesNotReadBeforeThePreviousOverlap(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("raise").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(trace("t1", "2025-01-01T10:00:00.000Z")))).willSetStateTo("second"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("raise").whenScenarioStateIs("second")
+            .willReturn(okJson(page(trace("t2", "2025-01-01T10:40:00.000Z")))).willSetStateTo("third"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("raise").whenScenarioStateIs("third")
+            .willReturn(okJson(page(trace("t1", "2025-01-01T10:00:00.000Z"), trace("t2", "2025-01-01T10:40:00.000Z")))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        var raised = plainTrigger(wm).id(trigger.getId())
+            .fromTimestamp(Property.ofValue(Instant.parse("2025-01-01T00:00:00Z")))
+            .overlap(Property.ofValue(Duration.ofHours(1)))
+            .build();
+        // the default overlap is 15 minutes: the window must start there, not 1 hour before the watermark
+        assertThat("no old trace is delivered again", raised.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+        assertThat(windowParameter("fromStartTime"), is(Instant.parse("2025-01-01T10:25:00Z")));
+    }
+
+    @Test
     void overlapAboveTheCapIsRejected(WireMockRuntimeInfo wm) {
         var trigger = plainTrigger(wm).overlap(Property.ofValue(Duration.ofHours(2))).build();
         var ctx = TriggerTestContexts.of(runContextFactory, trigger);

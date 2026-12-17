@@ -27,7 +27,7 @@ match or `host` points to the wrong region.
 - **Rate limits.** A `429` fails the task with the `Retry-After` value in the message. Add a `retry` on the task to wait and try again.
 - **`latest` cannot be set.** Langfuse manages the `latest` label itself.
 - **Langfuse Cloud removed endpoints.** `GET /api/public/traces`, `GET /api/public/traces/{id}` and `GET /api/public/v2/scores` return `410`. The plugin uses `GET /api/public/v2/observations` for traces and `GET /api/public/v3/scores` for scores, and `POST /api/public/scores` in its batch form. Older self-hosted Langfuse versions without these endpoints are not supported.
-- **Traces are rebuilt from observations.** Langfuse no longer lists traces, so `traces.List`, `traces.Get` and `traces.Trigger` group observations by trace id. `fromTimestamp` and `toTimestamp` filter on observation start time.
+- **Traces are rebuilt from observations.** Langfuse no longer lists traces, so `traces.List`, `traces.Get` and `traces.Trigger` group observations by trace id. `fromTimestamp` and `toTimestamp` filter on the start time of the root observation of each trace.
 - **Scores are ingested asynchronously.** `scores.Create` sends its own score id (random unless `scoreId` is set) and outputs it; a score can take a few seconds to appear.
 - **No official SDK.** The plugin calls the REST API through Kestra's HTTP client, because the Java SDK has no trace list/get nor scores list endpoints and bypasses Kestra's HTTP client.
 
@@ -49,7 +49,8 @@ match or `host` points to the wrong region.
   `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over
   observations) and `observationCount`. The newest `maxResults` traces are picked from their root observations, then all
   their observations are loaded, so totals are complete. `maxObservations` (default `10000`) caps each of the two
-  scans; totals of the last traces may be incomplete when it is hit.
+  scans. When the root scan hits it, older traces are not listed; when the load hits it, the traces that did not fit are
+  missing from the output (a warning gives their number) and the totals of the last loaded ones may be incomplete.
 - `Get` - fetches one trace by `traceId`: the same fields as a `List` row plus the `observations`, in the `trace`
   output. `includeInputOutput` adds observation input and output. Scores are not included, use `scores.List`.
 
@@ -61,7 +62,7 @@ match or `host` points to the wrong region.
   timestamps. Rows include `comment`, `metadata` and a `subject` (`kind`, `id`, `traceId`).
 
 Both list tasks share `fetchType` (`FETCH`, `FETCH_ONE`, `STORE`), `maxResults` (default `1000`, at most `10000`)
-and `pageSize` (default `50` and at most `100` for `scores.List`, default and maximum `1000` for `traces.List`, where it is the observation page size), and output `size` plus `rows`, `row` or `uri`.
+and `pageSize` (default `50` and at most `100` for `scores.List`, default and maximum `1000` for `traces.List`, where it only sets the page size of the root scan: loading the picked traces always uses 1000), and output `size` plus `rows`, `row` or `uri`.
 Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fetchType` too, but accepts only `FETCH` and
 `STORE` (other values would drop traces) and has no `pageSize`.
 

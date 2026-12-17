@@ -53,8 +53,8 @@ import java.util.concurrent.atomic.AtomicReference;
         (`/v2/observations`, `isRootObservation`). Rows have `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment` and `latency` \
         of the root observation; they carry no cost, use `traces.Get` for the full trace. \
         The watermark (timestamp of the newest delivered trace), the starting point and the ids delivered within the last `overlap` before the watermark \
-        (with the latest root start seen for each) are stored in the namespace KV store, per flow and trigger, so a trace is never delivered twice. \
-        Each poll re-reads the `overlap` before the watermark, never going back before the starting point, and delivers the traces it did not deliver yet, \
+        (with the latest root start seen for each) are stored in the namespace KV store, per flow and trigger, so a trace is not delivered twice as long as its roots become visible within the `overlap`. \
+        Each poll re-reads the `overlap` before the watermark, never going back before the starting point or before the overlap the previous poll used, and delivers the traces it did not deliver yet, \
         so a trace that became visible after a later-starting one was delivered is still picked up. \
         Each poll reads root observations that started between the watermark and `settleDelay` before now, at most `maxObservations`; \
         when that cap is hit the poll retries on a shorter window, and the watermark then moves to the end of that window instead of the newest delivered trace. \
@@ -169,7 +169,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         description = """
             Each poll re-reads root observations from this long before the watermark and skips the traces already delivered, so traces that become visible late \
             (Langfuse documents ingestion delays up to 15 minutes) are not lost and a trace with several root observations is delivered once. \
-            The ids delivered within this window are kept in the KV store, so it is capped at `PT1H`. Use `PT0S` to disable it. Defaults to `PT15M`."""
+            The ids delivered within twice this window are kept in the KV store, so it is capped at `PT1H`. Raising it does not re-read traces older than the previous overlap. Use `PT0S` to disable it. Defaults to `PT15M`."""
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -204,7 +204,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
             throw new IllegalArgumentException("overlap must not be negative, got " + rOverlap + ".");
         }
         if (rOverlap.compareTo(MAX_OVERLAP) > 0) {
-            throw new IllegalArgumentException("overlap must not exceed " + MAX_OVERLAP + ", got " + rOverlap + ": every trace id in the window is kept in the KV store.");
+            throw new IllegalArgumentException("overlap must not exceed " + MAX_OVERLAP + ", got " + rOverlap + ": every trace id in twice the window is kept in the KV store.");
         }
 
         var key = stateKey("traces", context.getFlowId());
@@ -283,9 +283,13 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
 
         // A fully scanned shorter window with every trace delivered can move the watermark to its end: nothing earlier is left.
         var nextTimestamp = windowCut && !limitedByMaxResults ? windowEnd : newest.get();
-        var keepFrom = nextTimestamp.minus(rOverlap);
+        // Ids are kept for twice the overlap: a root that shows up late moves its trace's latest start forward, and the trace must still be known
+        // when the next poll re-reads that root.
+        var keepFrom = nextTimestamp.minus(rOverlap.multipliedBy(2));
         deliveredIds.values().removeIf(timestamp -> timestamp.isBefore(keepFrom));
-        var next = new Watermark(nextTimestamp, floor, deliveredIds);
+        // The floor follows the overlap, so raising `overlap` later cannot re-read traces older than what the previous overlap covered.
+        var nextFloor = floor.isBefore(nextTimestamp.minus(rOverlap)) ? nextTimestamp.minus(rOverlap) : floor;
+        var next = new Watermark(nextTimestamp, nextFloor, deliveredIds);
         if (toDeliver.isEmpty()) {
             if (watermark == null || windowCut || !deliveredIds.equals(idsBefore)) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
