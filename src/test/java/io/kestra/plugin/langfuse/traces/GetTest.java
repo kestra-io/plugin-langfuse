@@ -75,6 +75,14 @@ class GetTest {
     }
 
     @Test
+    void notFoundCarriesTheLangfuseMessage(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo("/api/public/v2/observations")).willReturn(aResponse().withStatus(404).withBody("{\"message\":\"v2 observations API is not enabled\"}")));
+
+        var e = assertThrows(LangfuseApiException.class, () -> task(wm).run(runContextFactory.of(Map.of())));
+        assertThat(e.getMessage(), containsString("v2 observations API is not enabled"));
+    }
+
+    @Test
     void tracesAboveTheObservationCapAreTruncated(WireMockRuntimeInfo wm) throws Exception {
         for (var page = 0; page < 11; page++) {
             var data = new StringBuilder();

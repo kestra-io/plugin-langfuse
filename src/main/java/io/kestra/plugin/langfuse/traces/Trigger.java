@@ -38,7 +38,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 @SuperBuilder
@@ -53,17 +52,17 @@ import java.util.concurrent.atomic.AtomicReference;
         Langfuse Cloud removed its trace list endpoint, so new traces are detected through the root observation of each trace \
         (`/v2/observations`, `isRootObservation`). Rows have `id`, `name`, `timestamp`, `userId`, `sessionId`, `tags`, `environment` and `latency` \
         of the root observation; they carry no cost, use `traces.Get` for the full trace. \
-        The watermark (timestamp of the newest delivered trace) and the ids delivered within the last `overlap` before it are stored in the \
-        namespace KV store, per flow and trigger, so a trace is never delivered twice. \
-        Each poll re-reads the `overlap` before the watermark and delivers the traces it did not deliver yet, so a trace that became visible \
-        after a later-starting one was delivered is still picked up. \
+        The watermark (timestamp of the newest delivered trace), the starting point and the ids delivered within the last `overlap` before the watermark \
+        (with the latest root start seen for each) are stored in the namespace KV store, per flow and trigger, so a trace is never delivered twice. \
+        Each poll re-reads the `overlap` before the watermark, never going back before the starting point, and delivers the traces it did not deliver yet, \
+        so a trace that became visible after a later-starting one was delivered is still picked up. \
         Each poll reads root observations that started between the watermark and `settleDelay` before now, at most `maxObservations`; \
         when that cap is hit the poll retries on a shorter window, and the watermark then moves to the end of that window instead of the newest delivered trace. \
         Langfuse only shows a trace once its root span ended, so traces arrive up to `settleDelay` late. A trace that only becomes visible \
         when its start time is more than `overlap` older than the newest delivered trace is not delivered. \
         When a poll hits `maxObservations` the overlap is dropped for that poll. \
         The first poll starts at `fromTimestamp` when set, otherwise one polling interval before the end of its window. \
-        If the KV write fails after an execution is emitted, the next poll may emit one duplicate."""
+        The state is written before the execution is returned: if the KV write fails, the poll fails and emits no execution, and the next poll retries it."""
 )
 @Plugin(
     examples = {
@@ -93,6 +92,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<FetchOutput> {
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
     private static final Duration DEFAULT_OVERLAP = Duration.ofMinutes(15);
+    private static final Duration MAX_OVERLAP = Duration.ofHours(1);
 
     @Schema(
         title = "Name",
@@ -169,7 +169,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         description = """
             Each poll re-reads root observations from this long before the watermark and skips the traces already delivered, so traces that become visible late \
             (Langfuse documents ingestion delays up to 15 minutes) are not lost and a trace with several root observations is delivered once. \
-            The ids delivered within this window are kept in the KV store. Use `PT0S` to disable it. Defaults to `PT15M`."""
+            The ids delivered within this window are kept in the KV store, so it is capped at `PT1H`. Use `PT0S` to disable it. Defaults to `PT15M`."""
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -203,6 +203,9 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         if (rOverlap.isNegative()) {
             throw new IllegalArgumentException("overlap must not be negative, got " + rOverlap + ".");
         }
+        if (rOverlap.compareTo(MAX_OVERLAP) > 0) {
+            throw new IllegalArgumentException("overlap must not exceed " + MAX_OVERLAP + ", got " + rOverlap + ": every trace id in the window is kept in the KV store.");
+        }
 
         var key = stateKey("traces", context.getFlowId());
         var watermark = readState(runContext, context.getNamespace(), key).map(this::parseWatermark).orElse(null);
@@ -214,7 +217,11 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
         if (!from.isBefore(settledNow)) {
             return Optional.empty();
         }
+        var floor = watermark != null ? watermark.getFloor() : from;
         var scanFrom = watermark != null ? from.minus(rOverlap).truncatedTo(ChronoUnit.MILLIS) : from;
+        if (floor != null && scanFrom.isBefore(floor)) {
+            scanFrom = floor;
+        }
 
         var query = new LinkedHashMap<>(TraceAggregator.filters(runContext, name, userId, sessionId, tags));
         query.put("isRootObservation", true);
@@ -225,12 +232,10 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
 
         var newest = new AtomicReference<>(from);
         var deliveredIds = deliveredIds(watermark);
-        var delivered = 0L;
-        var limitedByMaxResults = false;
-        FetchOutput output;
+        var idsBefore = new HashMap<>(deliveredIds);
+        TraceAggregator aggregator;
 
-        try (var client = LangfuseClient.create(runContext, this); var collector = new FetchCollector(runContext, rFetchType)) {
-            TraceAggregator aggregator;
+        try (var client = LangfuseClient.create(runContext, this)) {
             while (true) {
                 query.put("fromStartTime", scanFrom.toString());
                 query.put("toStartTime", windowEnd.toString());
@@ -257,53 +262,55 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
                 windowEnd = halved;
                 windowCut = true;
             }
+        }
 
-            var readFrom = scanFrom;
-            var eligible = aggregator.traces().reversed().stream()
-                .filter(trace -> trace.timestamp() != null)
-                .filter(trace -> !trace.timestamp().isBefore(readFrom))
-                .filter(trace -> !deliveredIds.containsKey(trace.id()))
-                .toList();
-            limitedByMaxResults = eligible.size() > rMaxResults;
-            for (var trace : eligible.stream().limit(rMaxResults).toList()) {
-                if (trace.timestamp().isAfter(newest.get())) {
-                    newest.set(trace.timestamp());
-                }
-                deliveredIds.put(trace.id(), trace.timestamp());
-                collector.add(trace.data());
-                delivered++;
+        var readFrom = scanFrom;
+        var traces = aggregator.traces().reversed().stream().filter(trace -> trace.timestamp() != null).toList();
+        // A trace with several roots keeps its latest root start, so the window cannot start between two roots and fire it again.
+        traces.forEach(trace -> deliveredIds.computeIfPresent(trace.id(), (id, seen) -> trace.latestStart().isAfter(seen) ? trace.latestStart() : seen));
+        var eligible = traces.stream()
+            .filter(trace -> !trace.timestamp().isBefore(readFrom))
+            .filter(trace -> !deliveredIds.containsKey(trace.id()))
+            .toList();
+        var limitedByMaxResults = eligible.size() > rMaxResults;
+        var toDeliver = eligible.stream().limit(rMaxResults).toList();
+        for (var trace : toDeliver) {
+            if (trace.timestamp().isAfter(newest.get())) {
+                newest.set(trace.timestamp());
             }
-            output = collector.output();
+            deliveredIds.put(trace.id(), trace.latestStart());
         }
 
         // A fully scanned shorter window with every trace delivered can move the watermark to its end: nothing earlier is left.
         var nextTimestamp = windowCut && !limitedByMaxResults ? windowEnd : newest.get();
         var keepFrom = nextTimestamp.minus(rOverlap);
         deliveredIds.values().removeIf(timestamp -> timestamp.isBefore(keepFrom));
-        var next = new Watermark(nextTimestamp, null, deliveredIds);
-        if (delivered == 0) {
-            if (watermark == null || windowCut) {
+        var next = new Watermark(nextTimestamp, floor, deliveredIds);
+        if (toDeliver.isEmpty()) {
+            if (watermark == null || windowCut || !deliveredIds.equals(idsBefore)) {
                 writeState(runContext, context.getNamespace(), key, serialize(next));
             }
             return Optional.empty();
         }
 
-        logger.info("{} new Langfuse trace(s) up to {}", delivered, newest.get());
+        FetchOutput output;
+        try (var collector = new FetchCollector(runContext, rFetchType)) {
+            for (var trace : toDeliver) {
+                collector.add(trace.data());
+            }
+            output = collector.output();
+        }
+
+        logger.info("{} new Langfuse trace(s) up to {}", toDeliver.size(), newest.get());
         var execution = TriggerService.generateExecution(this, conditionContext, context, output);
         writeState(runContext, context.getNamespace(), key, serialize(next));
         return Optional.of(execution);
     }
 
-    /** States written before `overlap` only kept the ids delivered at the watermark timestamp. */
     private static Map<String, Instant> deliveredIds(Watermark watermark) {
         var ids = new HashMap<String, Instant>();
-        if (watermark != null) {
-            if (watermark.getDelivered() != null) {
-                ids.putAll(watermark.getDelivered());
-            }
-            if (watermark.getBoundaryIds() != null) {
-                watermark.getBoundaryIds().forEach(id -> ids.putIfAbsent(id, watermark.getTimestamp()));
-            }
+        if (watermark != null && watermark.getDelivered() != null) {
+            ids.putAll(watermark.getDelivered());
         }
         return ids;
     }
@@ -332,7 +339,7 @@ public class Trigger extends AbstractLangfuseTrigger implements TriggerOutput<Fe
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private static class Watermark {
         private Instant timestamp;
-        private Set<String> boundaryIds;
+        private Instant floor;
         private Map<String, Instant> delivered;
     }
 }

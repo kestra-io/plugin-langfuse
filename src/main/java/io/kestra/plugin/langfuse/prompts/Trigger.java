@@ -37,7 +37,7 @@ import java.util.Optional;
         Polls the version served for a prompt name and label, and starts an execution when it differs from the \
         last version seen. The last version is stored in the namespace KV store, per flow and trigger. \
         The first poll only records the current version and does not start an execution. \
-        If the KV write fails after an execution is emitted, the next poll may emit one duplicate."""
+        The state is written before the execution is returned: if the KV write fails, the poll fails and emits no execution, and the next poll retries it."""
 )
 @Plugin(
     examples = {

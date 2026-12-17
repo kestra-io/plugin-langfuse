@@ -74,12 +74,12 @@ Prefer `STORE` for large result sets. `traces.Trigger` has `maxResults` and `fet
   `traces.Get` for the full trace. Langfuse only shows a trace once its root span has ended, so each poll only reads
   traces that started at least `settleDelay` ago (default `PT5M`, `PT0S` reads up to now): new traces arrive up to
   `settleDelay` late. Each poll also re-reads `overlap` (default `PT15M`) before the watermark and skips the trace ids
-  already delivered, kept in the KV store, so traces that become visible late are delivered and a trace with several
+  already delivered, kept in the KV store (`overlap` is capped at `PT1H`), never reading before the starting point, so traces that become visible late are delivered and a trace with several
   root observations fires once. The first poll starts at `fromTimestamp`, or one `interval` before the end of its window. Each poll
   reads at most `maxObservations` root observations (default `10000`); when the cap is hit it logs a warning and
   retries on a shorter time window, and fails if even a one second window exceeds the cap. After such a cut window the
   watermark is the end of that window, not the start of the newest delivered trace. Outputs `size` plus `rows` or `uri`.
 
 Both triggers poll every `PT1M` by default and keep their state in the namespace KV store, per flow and trigger id.
-If the KV write fails after an execution is emitted, the next poll can emit one duplicate. A trace that only becomes
+The state is written before the execution is returned: if the KV write fails, the poll fails and emits no execution, and the next poll retries it. A trace that only becomes
 visible when its start time is more than `overlap` older than the newest delivered trace is not delivered.

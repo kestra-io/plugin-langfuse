@@ -5,6 +5,7 @@ import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
+import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.plugin.langfuse.AbstractLangfuseListTask;
 import io.kestra.plugin.langfuse.LangfuseClient;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -17,6 +18,7 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -34,8 +36,8 @@ import java.util.function.Consumer;
         observations (`/v2/observations`) grouped by trace id. Each row has `id`, `name`, `timestamp` (start of the first observation), \
         `userId`, `sessionId`, `tags`, `environment`, `latency` (seconds), `totalCost` (sum over observations) and `observationCount`. \
         `fromTimestamp` and `toTimestamp` filter on the start time of the root observation. The newest `maxResults` traces are picked \
-        from their root observations first, then every observation of each picked trace is loaded, so totals are complete. \
-        When a scan reaches `maxObservations`, a warning is logged and the totals of the last traces may be incomplete. \
+        from their root observations first, then every observation of the picked traces is loaded in batches of 100 trace ids, so totals are complete. \
+        When loading reaches `maxObservations`, a warning logs how many picked traces are missing from the output, and the totals of the last loaded traces may be incomplete. \
         Use `fetchType: STORE` for large result sets: rows are written to an Ion file in internal storage instead of the execution output."""
 )
 @Plugin(
@@ -72,6 +74,7 @@ import java.util.function.Consumer;
 )
 public class List extends AbstractLangfuseListTask {
     private static final int TRACE_PAGE_SIZE = 1000;
+    private static final int TRACE_BATCH_SIZE = 100;
 
     @Schema(title = "Name", description = "Only return traces with this name.")
     @PluginProperty(group = "processing")
@@ -92,7 +95,7 @@ public class List extends AbstractLangfuseListTask {
     @Schema(
         title = "Maximum number of observations",
         description = """
-            Safety cap, from 1 to 100000, applied separately to the root observations scanned to pick the traces and to the observations loaded for the picked traces. A warning is logged when it is reached. Defaults to `10000`."""
+            Safety cap, from 1 to 100000, applied separately to the root observations scanned to pick the traces and to the observations loaded for the picked traces. When the load reaches it, traces are missing from the output and a warning gives their number. Defaults to `10000`."""
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -153,20 +156,31 @@ public class List extends AbstractLangfuseListTask {
 
         var aggregator = new TraceAggregator();
         var remaining = rMaxObservations;
-        for (var traceId : traceIds) {
+        var truncated = false;
+        var ids = new ArrayList<>(traceIds);
+        for (var start = 0; start < ids.size() && remaining > 0 && !truncated; start += TRACE_BATCH_SIZE) {
+            var batch = ids.subList(start, Math.min(start + TRACE_BATCH_SIZE, ids.size()));
             var loaded = new int[1];
-            var cap = remaining;
-            var truncated = TraceAggregator.scan(client, Map.of("traceId", traceId, "fields", TraceAggregator.FIELDS), TRACE_PAGE_SIZE, cap, "trace '" + traceId + "'", observation -> {
+            truncated = TraceAggregator.scan(client, Map.of("filter", traceIdFilter(batch), "fields", TraceAggregator.FIELDS), TRACE_PAGE_SIZE, remaining, "traces", observation -> {
                 loaded[0]++;
                 aggregator.add(observation);
                 return true;
             });
             remaining -= loaded[0];
-            if (truncated || remaining <= 0) {
-                runContext.logger().warn("Stopped after {} observations (maxObservations): the totals of trace '{}' and of any trace after it may be incomplete.", rMaxObservations, traceId);
-                break;
-            }
         }
-        aggregator.traces().forEach(trace -> sink.accept(trace.data()));
+        var loadedTraces = aggregator.traces();
+        var missing = ids.size() - loadedTraces.size();
+        if (truncated || missing > 0) {
+            runContext.logger().warn("Reached maxObservations ({}) while loading traces: {} of {} traces are missing from the output and the totals of the last loaded traces may be incomplete.", rMaxObservations, missing, ids.size());
+        }
+        loadedTraces.forEach(trace -> sink.accept(trace.data()));
+    }
+
+    private static String traceIdFilter(java.util.List<String> traceIds) {
+        try {
+            return JacksonMapper.ofJson().writeValueAsString(java.util.List.of(Map.of("type", "stringOptions", "column", "traceId", "operator", "any of", "value", traceIds)));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to build the Langfuse trace id filter: " + e.getMessage(), e);
+        }
     }
 }

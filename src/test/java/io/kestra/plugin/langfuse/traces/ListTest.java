@@ -65,15 +65,30 @@ class ListTest {
         stubFor(get(urlPathEqualTo(PATH)).withQueryParam("isRootObservation", equalTo("true")).withQueryParam("cursor", equalTo("c2")).willReturn(okJson("""
             {"data":[%s],"meta":{}}
             """.formatted(observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
-        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t1")).willReturn(okJson("""
+        var o1 = observation("o1", "t1", "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true);
+        var o2 = observation("o2", "t1", "2025-01-01T10:00:01Z", "2025-01-01T10:00:02Z", 0.002, false);
+        var o3 = observation("o3", "t1", "2025-01-01T10:00:02Z", "2025-01-01T10:00:03Z", 0.003, false);
+        var o4 = observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true);
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("filter", containing("[\"t1\",\"t2\"]")).willReturn(okJson("""
+            {"data":[%s,%s,%s,%s],"meta":{}}
+            """.formatted(o1, o2, o3, o4))));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("filter", containing("[\"t1\"]")).willReturn(okJson("""
             {"data":[%s,%s,%s],"meta":{}}
-            """.formatted(
-            observation("o1", "t1", "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true),
-            observation("o2", "t1", "2025-01-01T10:00:01Z", "2025-01-01T10:00:02Z", 0.002, false),
-            observation("o3", "t1", "2025-01-01T10:00:02Z", "2025-01-01T10:00:03Z", 0.003, false)))));
-        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t2")).willReturn(okJson("""
-            {"data":[%s],"meta":{}}
-            """.formatted(observation("o4", "t2", "2025-01-01T09:00:00Z", "2025-01-01T09:00:10Z", 0.5, true)))));
+            """.formatted(o1, o2, o3))));
+    }
+
+    @Test
+    void loadsTracesInBatchesOfOneHundredIds(WireMockRuntimeInfo wm) throws Exception {
+        var roots = new StringBuilder();
+        for (var i = 0; i < 250; i++) {
+            roots.append(i > 0 ? "," : "").append(observation("o" + i, "t" + i, "2025-01-01T10:00:00Z", "2025-01-01T10:00:04Z", 0.001, true));
+        }
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("isRootObservation", equalTo("true")).willReturn(okJson("{\"data\":[" + roots + "],\"meta\":{}}")));
+        stubFor(get(urlPathEqualTo(PATH)).withQueryParam("filter", containing("any of")).willReturn(okJson("{\"data\":[],\"meta\":{}}")));
+
+        task(wm).build().run(runContextFactory.of(Map.of()));
+
+        verify(3, getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("filter", containing("any of")));
     }
 
     @Test
@@ -117,7 +132,7 @@ class ListTest {
         assertThat(trace.get("id"), is("t1"));
         assertThat("a picked trace keeps all its observations", trace.get("observationCount"), is(3));
         assertThat(trace.get("totalCost"), is(0.006));
-        verify(0, getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("traceId", equalTo("t2")));
+        verify(0, getRequestedFor(urlPathEqualTo(PATH)).withQueryParam("filter", containing("\"t2\"")));
     }
 
     @Test

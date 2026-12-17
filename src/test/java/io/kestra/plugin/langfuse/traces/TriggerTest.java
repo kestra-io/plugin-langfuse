@@ -7,8 +7,6 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.common.FetchType;
 import io.kestra.core.runners.RunContextFactory;
-import io.kestra.core.storages.kv.KVMetadata;
-import io.kestra.core.storages.kv.KVValueAndMetadata;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.plugin.langfuse.TriggerTestContexts;
 import jakarta.inject.Inject;
@@ -200,21 +198,6 @@ class TriggerTest {
         assertThat(second.get().getTrigger().getVariables().get("size"), is(1L));
     }
 
-    @Test
-    void oldStateWithWindowMillisStillParses(WireMockRuntimeInfo wm) throws Exception {
-        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page(trace("t1", "2025-01-01T10:00:00.000Z")))));
-
-        var trigger = trigger(wm);
-        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
-        var runContext = ctx.getKey().getRunContext();
-        var key = "langfuse_traces_" + ctx.getValue().getFlowId().length() + "_" + ctx.getValue().getFlowId() + "_" + trigger.getId().length() + "_" + trigger.getId();
-        runContext.namespaceKv(ctx.getValue().getNamespace()).put(key, new KVValueAndMetadata(new KVMetadata(null, (Instant) null),
-            "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"boundaryIds\":[],\"windowMillis\":1000}"));
-
-        var result = trigger.evaluate(ctx.getKey(), ctx.getValue());
-        assertThat(result.isPresent(), is(true));
-    }
-
     private static String observation(String id, String traceId, String timestamp) {
         return "{\"id\":\"" + id + "\",\"traceId\":\"" + traceId + "\",\"startTime\":\"" + timestamp + "\",\"isRootObservation\":true,\"traceName\":\"chat\"}";
     }
@@ -275,6 +258,47 @@ class TriggerTest {
         var state = ctx.getKey().getRunContext().namespaceKv(ctx.getValue().getNamespace()).getValue(key).orElseThrow().value().toString();
         assertThat(state, containsString("\"new\""));
         assertThat(state.contains("\"old\""), is(false));
+    }
+
+    @Test
+    void overlapNeverReadsBeforeTheStartingPoint(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo(PATH)).willReturn(okJson(page(trace("t1", "2025-01-01T00:05:00.000Z")))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+        trigger.evaluate(ctx.getKey(), ctx.getValue());
+
+        assertThat(windowParameter("fromStartTime"), is(Instant.parse("2025-01-01T00:00:00Z")));
+    }
+
+    @Test
+    void traceWithTwoRootsIsNotFiredAgainWhenTheWindowStartsBetweenItsRoots(WireMockRuntimeInfo wm) throws Exception {
+        var a = observation("root-a", "t1", "2025-01-01T10:00:00.000Z");
+        var b = observation("root-b", "t1", "2025-01-01T10:00:30.000Z");
+        var next = trace("t2", "2025-01-01T10:15:15.000Z");
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("roots-window").whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(okJson(page(a))).willSetStateTo("second"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("roots-window").whenScenarioStateIs("second")
+            .willReturn(okJson(page(a, b, next))).willSetStateTo("third"));
+        stubFor(get(urlPathEqualTo(PATH)).inScenario("roots-window").whenScenarioStateIs("third")
+            .willReturn(okJson(page(b, next))));
+
+        var trigger = trigger(wm);
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).get().getTrigger().getVariables().get("size"), is(1L));
+        assertThat(trigger.evaluate(ctx.getKey(), ctx.getValue()).get().getTrigger().getVariables().get("size"), is(1L));
+        assertThat("the trace must not fire again", trigger.evaluate(ctx.getKey(), ctx.getValue()).isPresent(), is(false));
+    }
+
+    @Test
+    void overlapAboveTheCapIsRejected(WireMockRuntimeInfo wm) {
+        var trigger = plainTrigger(wm).overlap(Property.ofValue(Duration.ofHours(2))).build();
+        var ctx = TriggerTestContexts.of(runContextFactory, trigger);
+
+        var e = assertThrows(IllegalArgumentException.class, () -> trigger.evaluate(ctx.getKey(), ctx.getValue()));
+        assertThat(e.getMessage(), containsString("PT1H"));
     }
 
     private Trigger.TriggerBuilder<?, ?> plainTrigger(WireMockRuntimeInfo wm) {

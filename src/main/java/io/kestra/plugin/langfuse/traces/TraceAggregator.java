@@ -21,7 +21,7 @@ import java.util.function.Predicate;
 final class TraceAggregator {
     static final String FIELDS = "core,basic,usage,metrics,trace_context";
 
-    record Trace(String id, Instant timestamp, Map<String, Object> data) {
+    record Trace(String id, Instant timestamp, Instant latestStart, Map<String, Object> data) {
     }
 
     private static final class State {
@@ -32,6 +32,7 @@ final class TraceAggregator {
         private Object tags;
         private Object environment;
         private Instant start;
+        private Instant latestStart;
         private Instant end;
         private double cost;
         private boolean hasCost;
@@ -39,14 +40,6 @@ final class TraceAggregator {
     }
 
     private final Map<String, State> traces = new LinkedHashMap<>();
-
-    int size() {
-        return traces.size();
-    }
-
-    boolean contains(Map<String, Object> observation) {
-        return traces.containsKey(String.valueOf(observation.get("traceId")));
-    }
 
     void add(Map<String, Object> observation) {
         var traceId = observation.get("traceId");
@@ -68,6 +61,9 @@ final class TraceAggregator {
         var start = instant("startTime", observation.get("startTime"));
         if (start != null && (state.start == null || start.isBefore(state.start))) {
             state.start = start;
+        }
+        if (start != null && (state.latestStart == null || start.isAfter(state.latestStart))) {
+            state.latestStart = start;
         }
         var end = instant("endTime", observation.get("endTime"));
         if (end != null && (state.end == null || end.isAfter(state.end))) {
@@ -98,7 +94,7 @@ final class TraceAggregator {
                 data.put("totalCost", state.cost);
             }
             data.put("observationCount", state.count);
-            result.add(new Trace(id, state.start, data));
+            result.add(new Trace(id, state.start, state.latestStart, data));
         });
         result.sort(Comparator.comparing(Trace::timestamp, Comparator.nullsLast(Comparator.reverseOrder())));
         return result;

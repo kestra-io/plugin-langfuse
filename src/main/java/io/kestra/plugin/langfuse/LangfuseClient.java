@@ -161,8 +161,8 @@ public final class LangfuseClient implements Closeable {
         var message = switch (status) {
             case 401 -> "Langfuse rejected the credentials (HTTP 401). Check that publicKey and secretKey are a matching pair for the same project, and that host '" + host
                 + "' matches the project region (EU https://cloud.langfuse.com, US https://us.cloud.langfuse.com, or your self-hosted URL).";
-            case 403 -> "Langfuse denied access to " + resource + " (HTTP 403). Check that the API key pair belongs to a project allowed to use this feature.";
-            case 404 -> "Langfuse could not find " + resource + " (HTTP 404). Check the name, label, version or id, and that the keys belong to the right project.";
+            case 403 -> "Langfuse denied access to " + resource + " (HTTP 403). Check that the API key pair belongs to a project allowed to use this feature." + suffix(detail);
+            case 404 -> "Langfuse could not find " + resource + " (HTTP 404). Check the name, label, version or id, and that the keys belong to the right project." + suffix(detail);
             case 429 -> {
                 var retryAfter = e.getResponse().getHeaders().firstValue("Retry-After").orElse("unknown");
                 yield "Langfuse rate limit exceeded (HTTP 429), Retry-After: " + retryAfter + "s. Reduce the call frequency or configure a retry on the task.";
@@ -172,6 +172,10 @@ public final class LangfuseClient implements Closeable {
                 : "Langfuse returned HTTP " + status + " while accessing " + resource + ". " + detail;
         };
         return new LangfuseApiException(message, status);
+    }
+
+    private static String suffix(String detail) {
+        return detail.isBlank() ? "" : " Langfuse said: " + detail;
     }
 
     /** Keeps only the Langfuse `message`, truncated and stripped of anything that looks like a credential. */
